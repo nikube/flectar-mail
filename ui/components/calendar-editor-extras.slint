@@ -27,6 +27,10 @@ export global CalendarEditorForm {
     // Counts the saves that stopped at the attendees field, which then
     // shows with the caret in it.
     in-out property <int> attendees-mistakes;
+    // The location with a new video-call room, or as it is when it already
+    // has one.
+    callback with-video-room(string) -> string;
+    with-video-room(location) => { return location; }
     in-out property <string> categories;
     in property <[string]> category-suggestions;
     callback request-category-suggestions;

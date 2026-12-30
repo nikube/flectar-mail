@@ -6,6 +6,7 @@ import { DiscardQuestion } from "discard-question.slint";
 import { UnsavedChanges, UnsavedForm } from "../unsaved-changes.slint";
 import { FormFocus } from "../form-focus.slint";
 import { AddressField, CheckBox, LineEdit } from "../components/controls.slint";
+import { Button } from "../components/button.slint";
 import { DateField } from "../components/date-field.slint";
 import { DateTimeFields } from "../components/date-time-fields.slint";
 import { Select } from "../components/select.slint";
@@ -468,11 +469,24 @@ export component CalendarEventDialog inherits Rectangle {
                         VerticalLayout {
                             spacing: 4px;
                             Text { text: @tr("LOCATION"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
-                            LineEdit {
-                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                                text <=> root.calendar_event_location;
-                                placeholder-text: @tr("Add a location");
-                                input-label: @tr("Location");
+                            HorizontalLayout {
+                                spacing: 8px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                    text <=> root.calendar_event_location;
+                                    placeholder-text: @tr("Add a location");
+                                    input-label: @tr("Location");
+                                }
+                                Button {
+                                    horizontal-stretch: 0;
+                                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                    text: "kMeet";
+                                    accessible-label: @tr("Add a kMeet room");
+                                    clicked => {
+                                        root.calendar_event_location = CalendarEditorForm.with-video-room(root.calendar_event_location);
+                                    }
+                                }
                             }
                         }
                         VerticalLayout {
