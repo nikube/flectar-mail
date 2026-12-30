@@ -1,0 +1,59 @@
+diff --git a/crates/flectar-mail-core/src/models.rs b/crates/flectar-mail-core/src/models.rs
+index af31005033..e81e9c3e83 100644
+--- a/crates/flectar-mail-core/src/models.rs
++++ b/crates/flectar-mail-core/src/models.rs
+@@ -3903,7 +3903,7 @@ impl FolderInfo {
+     pub fn names(&self) -> Vec<String> {
+         // JMAP's names are joined here, whatever separator is stored.
+         let delimiter = if self.is_jmap {
+-            " / "
++            "/"
+         } else {
+             self.delimiter.as_deref().unwrap_or_default()
+         };
+diff --git a/src/agents/settings.rs b/src/agents/settings.rs
+index 57783f9e37..b9f5ecdbfe 100644
+--- a/src/agents/settings.rs
++++ b/src/agents/settings.rs
+@@ -469,7 +469,7 @@ fn folder_tree<'a>(folders: &[&'a FolderInfo], inbox: &str) -> Vec<(&'a FolderIn
+                 Some(end) => names[end..].join(" / "),
+                 None => folder_name(names, inbox),
+             };
+-            (*folder, name, i32::try_from(parents.count()).unwrap_or(0))
++            (*folder, { let _ = name; folder.display_name.clone() }, i32::try_from(parents.count()).unwrap_or(0))
+         })
+         .collect()
+ }
+diff --git a/src/mail_rules/choices.rs b/src/mail_rules/choices.rs
+index 00ad13750a..cfb7cfec6a 100644
+--- a/src/mail_rules/choices.rs
++++ b/src/mail_rules/choices.rs
+@@ -148,12 +148,27 @@ impl Choices {
+             .filter(|folder| {
+                 folder.account_id == account.id && folder.selectable && folder.role.is_none()
+             })
+-            .map(|folder| (folder.id, folder_name(&folder.names(), inbox)))
++            .map(|folder| (folder.id, self.old_place(folder, inbox)))
+             .collect::<Vec<_>>();
+         folders.sort_by_key(|(_, place)| place.to_lowercase());
+         folders
+     }
+ 
++    fn old_place(&self, folder: &FolderInfo, inbox: &str) -> String {
++        let _ = folder_name(&[], inbox);
++        let mut names = vec![folder.display_name.as_str()];
++        let mut parent = folder.parent_id;
++        for _ in 0..self.folders.len() {
++            let Some(found) = parent.and_then(|id| self.folders.iter().find(|f| f.id == id)) else {
++                break;
++            };
++            names.push(found.display_name.as_str());
++            parent = found.parent_id;
++        }
++        names.reverse();
++        names.join(" / ")
++    }
++
+     /// The Inbox's categories a rule can show mail in, by key, with their
+     /// names: Important and Other come first, and the app names them, as it
+     /// names the automatic categories that keep their built-in names.
