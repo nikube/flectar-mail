@@ -17,7 +17,7 @@ use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use reqwest::{StatusCode, header};
 use url::Url;
 
-use super::dav::{DavSource, MAX_REDIRECTS, PROBE_TIMEOUT, Pending, in_domain, registrable};
+use super::dav::{DavSource, MAX_REDIRECTS, PROBE_TIMEOUT, Pending, belongs_to, registrable};
 use super::{Discovery, SignInName, split_address};
 use crate::jmap::client::normalize_base_url;
 use crate::net::dns;
@@ -58,7 +58,7 @@ impl JmapDiscovery {
     /// is the only place that decides who confirms an answer, whichever way
     /// led to it: a redirect to a server of another domain is never trusted.
     /// `named` is the address the question began with, when something
-    /// trustworthy names it.
+    /// trustworthy names it or the person has seen it.
     pub(crate) fn answered(
         domain: &str,
         named: Option<&Url>,
@@ -77,6 +77,11 @@ impl JmapDiscovery {
             checked: true,
             bases: Vec::new(),
         }
+    }
+
+    /// Whether this was found for the domain of `address`.
+    pub fn is_for(&self, address: &str) -> bool {
+        split_address(address).is_some_and(|(_, domain)| domain == self.domain)
     }
 
     /// The server at `bases` that the person confirms before it is asked.
@@ -237,11 +242,12 @@ async fn server(
     named: bool,
     questions: &Questions<'_>,
 ) -> Option<JmapDiscovery> {
-    if !named && !in_domain(bases.first()?.host_str()?, domain) {
+    if !named && !belongs_to(bases.first()?.host_str()?, domain) {
         return JmapDiscovery::unasked(domain, bases, source);
     }
-    let (named, url) = first_answering(&bases, questions).await?;
-    Some(JmapDiscovery::answered(domain, Some(named), &url, source))
+    let (base, url) = first_answering(&bases, questions).await?;
+    let named = named.then_some(base);
+    Some(JmapDiscovery::answered(domain, named, &url, source))
 }
 
 /// The file's JMAP server. One whose address has the person's in it is left

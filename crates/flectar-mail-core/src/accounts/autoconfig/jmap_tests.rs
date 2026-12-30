@@ -58,7 +58,7 @@ impl Servers {
         let (answers, asked) = (self.answers.clone(), self.asked.clone());
         Questions {
             services: Box::new(move |domain| {
-                assert_eq!(domain, "example.com");
+                assert!(["example.com", "eu.org"].contains(&domain.as_str()));
                 let services = services
                     .iter()
                     .map(|&(target, port)| Service {
@@ -225,6 +225,36 @@ async fn a_server_outside_the_domain_is_asked_only_once_confirmed() {
 
 /// The address found names the host the password goes to, as connecting
 /// follows the same redirects.
+/// Many people have names of their own under a shared domain, so for an
+/// address directly at one a server below it is no server of the domain.
+#[tokio::test(start_paused = true)]
+async fn a_server_below_a_shared_domain_is_confirmed() {
+    let find = async |servers: &Servers, config: Option<Discovery>| {
+        discover_jmap_with("ada@eu.org", async { config }, &servers.questions()).await
+    };
+    let url = "https://jmap.club.eu.org";
+    let named = Servers::default().jmap("https://jmap.club.eu.org/.well-known/jmap");
+    let dns = named.clone().services(&[("jmap.club.eu.org", 443)]);
+    for (servers, config) in [(&dns, None), (&named, file(Source::Provider, false, url))] {
+        let found = find(servers, config).await.unwrap();
+        assert_eq!(
+            (found.url.as_str(), found.host.as_str()),
+            (url, "club.eu.org")
+        );
+        assert!(!found.trusted && !found.checked);
+        let asked = servers.asked();
+        assert!(!asked.iter().any(|url| url.contains("club")), "{asked:?}");
+    }
+    let mail = mail_file(Source::Provider, false, "jmap.club.eu.org");
+    assert_eq!(find(&named, mail).await, None);
+
+    // A file over HTTPS vouches for it, and the domain for itself.
+    let found = find(&named, file(Source::Provider, true, url)).await;
+    assert!(found.unwrap().trusted);
+    let website = Servers::default().jmap("https://eu.org/.well-known/jmap");
+    assert!(find(&website, None).await.unwrap().trusted);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_redirect_shows_the_host_that_takes_the_password() {
     let servers = Servers::default()

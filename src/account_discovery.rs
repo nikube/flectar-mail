@@ -89,7 +89,7 @@ pub(super) fn install(app: &AppWindow, runtime: &tokio::runtime::Handle) {
             use_gmail_servers(&app);
         }
     });
-    discovery.on_stop(drop_lookup);
+    discovery.on_stop(stop);
     let window = app.as_weak();
     let runtime = runtime.clone();
     discovery.on_check_server(move || {
@@ -97,6 +97,12 @@ pub(super) fn install(app: &AppWindow, runtime: &tokio::runtime::Handle) {
             check_server(&app, &runtime);
         }
     });
+}
+
+/// A form opens anew or edits an account, whose own address is no suggestion.
+fn stop() {
+    drop_lookup();
+    FORM.with_borrow_mut(|form| form.jmap_url = None);
 }
 
 /// Drops the lookup or check that still runs.
@@ -294,13 +300,18 @@ fn standard_incoming_port(protocol: MailProtocol) -> &'static str {
     }
 }
 
+/// Whether the JMAP address `url` is the last suggestion, not one the person
+/// typed.
+pub(super) fn filled_in(url: &str) -> bool {
+    FORM.with_borrow(|form| form.jmap_url.as_deref() == Some(url))
+}
+
 /// Whether the form's servers are still untouched or show the last
 /// suggestion, so a new suggestion may replace them.
 fn takes_suggestion(app: &AppWindow, protocol: MailProtocol) -> bool {
     if protocol == MailProtocol::Jmap {
         let url = app.get_jmap_url();
-        return url.trim().is_empty()
-            || FORM.with_borrow(|form| form.jmap_url.as_deref() == Some(url.as_str()));
+        return url.trim().is_empty() || filled_in(&url);
     }
     let shows_last = FORM.with_borrow(|form| {
         form.servers.as_ref().is_some_and(|config| {
@@ -488,14 +499,19 @@ fn apply_check(app: &AppWindow, confirmed: &JmapDiscovery, checked: Option<JmapD
     }
 }
 
-/// Shows the server of another domain to which the domain's own address led
-/// while connecting, for the person to confirm. Nobody has signed in there.
+/// Shows the server of another domain to which the domain's own address, or
+/// the one filled in, led while connecting, for the person to confirm. Nobody
+/// has signed in there. A form that asks about another domain by now, or in
+/// which the person typed a server, stays as it is.
 pub(super) fn led_elsewhere(app: &AppWindow, jmap: JmapDiscovery) {
     let email = app.get_account_email();
     let Some(domain) = lookup_domain(&email) else {
         return;
     };
-    if form_protocol(app) != Some(MailProtocol::Jmap) || !app.get_jmap_url().trim().is_empty() {
+    if form_protocol(app) != Some(MailProtocol::Jmap)
+        || !takes_suggestion(app, MailProtocol::Jmap)
+        || !jmap.is_for(&email)
+    {
         return;
     }
     // A lookup that still runs has nothing to add.
@@ -902,6 +918,52 @@ mod tests {
         app.set_jmap_url("https://mail.example.net".into());
         led_elsewhere(&app, redirected());
         assert_eq!(app.get_jmap_url(), "https://mail.example.net");
+        app.hide().unwrap();
+    }
+
+    /// The server filled in can lead to another domain when connecting. That
+    /// one waits for a tick of its own.
+    #[test]
+    fn a_filled_in_server_that_leads_on_is_confirmed_again() {
+        headless();
+        let (app, connected) = new_form();
+        app.set_account_protocol("jmap".into());
+        begin_lookup(&app);
+        servers_arrive(&app, None);
+        jmap_arrives(&app, Some(redirected()));
+        press(&app, "I checked this server and trust it");
+        press(&app, "Connect account");
+        assert!(connected.borrow_mut().pop().is_some());
+        assert!(filled_in(&app.get_jmap_url()));
+        let next = JmapDiscovery {
+            url: "https://api.other.example".into(),
+            host: "other.example".into(),
+            ..redirected()
+        };
+        led_elsewhere(&app, next);
+        assert_eq!(app.get_jmap_url(), "https://api.other.example");
+        press(&app, "Connect account");
+        assert_eq!(connected.borrow_mut().pop(), None, "not confirmed");
+        app.hide().unwrap();
+    }
+
+    /// A form closed while it connects leaves the next one alone, and the
+    /// address of an account that is edited is no suggestion.
+    #[test]
+    fn a_new_form_takes_nothing_from_the_one_before() {
+        headless();
+        let (app, _) = new_form();
+        app.set_account_protocol("jmap".into());
+        begin_lookup(&app);
+        servers_arrive(&app, None);
+        jmap_arrives(&app, Some(redirected()));
+        let shown = app.get_jmap_url();
+        stop();
+        assert!(!filled_in(&shown), "the account's own address");
+        app.set_jmap_url("".into());
+        app.set_account_email("ada@example.org".into());
+        led_elsewhere(&app, redirected());
+        assert_eq!(app.get_jmap_url(), "", "another domain");
         app.hide().unwrap();
     }
 

@@ -8863,6 +8863,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     ..MailConnectionSettings::new(incoming_security, smtp_security)
                 },
             };
+            let typed = !account_discovery::filled_in(&jmap_url);
             app.set_account_setup_in_progress(true);
             certificate_trust::dismiss(&app);
             older_encryption::dismiss(&app);
@@ -8873,7 +8874,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let added = match exchange_setup::find_web_services(&window, &mut args).await {
                     Ok(()) => loop {
                         let error = match core
-                            .add_password_account(args.clone(), sender_name.clone())
+                            .add_password_account(args.clone(), sender_name.clone(), typed)
                             .await
                         {
                             Ok(account) => break Ok(account),

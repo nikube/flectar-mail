@@ -1,4 +1,4 @@
-use crate::accounts::autoconfig::{DavSource, JmapDiscovery};
+use crate::accounts::autoconfig::{DavSource, JmapDiscovery, split_address};
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, LimitKind, Result};
 use crate::models::{AccountConfig, clean_account_name};
@@ -992,8 +992,12 @@ pub(crate) async fn connect_from(
         .map_err(|error| CoreError::Auth(format!("invalid JMAP server address: {error}")))?;
     let (connect_base, session_url) = discover_connection_base(&url, owner).await?;
     if !elsewhere {
-        let domain = url.host_str().unwrap_or_default();
-        let found = JmapDiscovery::answered(domain, None, &connect_base, DavSource::WellKnown);
+        let domain = split_address(email).map_or_else(
+            || url.host_str().unwrap_or_default().to_owned(),
+            |(_, domain)| domain,
+        );
+        let source = DavSource::WellKnown;
+        let found = JmapDiscovery::answered(&domain, Some(&url), &connect_base, source);
         if !found.trusted {
             return Err(CoreError::JmapElsewhere(Box::new(found)));
         }
@@ -1249,7 +1253,11 @@ async fn resolve_session_url(
         .build()
         .map_err(|error| CoreError::Network(format!("JMAP discovery client failed: {error}")))?;
     for redirect_count in 0..=MAX_DISCOVERY_REDIRECTS {
-        let response = http.get(current.clone()).send().await.map_err(|error| {
+        // Asked for as when the account was looked up, for the same answer.
+        let request = http
+            .get(current.clone())
+            .header(reqwest::header::ACCEPT, "application/json");
+        let response = request.send().await.map_err(|error| {
             let host = current.host_str().unwrap_or_default();
             CoreError::Network(discovery_failure(host, &transport_failure(error)))
         })?;
@@ -1613,6 +1621,10 @@ pub fn supports_mail(client: &Client) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::models::{
+        AddPasswordAccountArgs, ConnectionSecurity, MailConnectionSettings, MailProtocol,
+    };
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -2052,42 +2064,63 @@ pub(crate) mod tests {
         );
     }
 
+    /// A server at `own`, whose task gives the request it got, and one at
+    /// localhost, to which it leads. The second's task tells [`signed_in`]
+    /// whether anybody signed in there.
+    async fn leading_to_localhost(
+        own: &str,
+    ) -> (
+        (String, tokio::task::JoinHandle<String>),
+        (String, tokio::task::JoinHandle<bool>),
+    ) {
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_origin = format!("http://localhost:{}", target.local_addr().unwrap().port());
+        let session = session_body(&target_origin, true);
+        let task = tokio::spawn(async move {
+            let mut signed_in = false;
+            loop {
+                let (mut stream, _) = target.accept().await.unwrap();
+                let request = read_request_head(&mut stream).await;
+                if request.starts_with("GET /asked ") {
+                    return signed_in;
+                }
+                signed_in |= request.to_ascii_lowercase().contains("authorization:");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    session.len(),
+                    session
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_origin = format!("http://{own}:{}", source.local_addr().unwrap().port());
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_origin}/.well-known/jmap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let asked = tokio::spawn(async move {
+            let (mut stream, _) = source.accept().await.unwrap();
+            let request = read_request_head(&mut stream).await;
+            stream.write_all(redirect.as_bytes()).await.unwrap();
+            request
+        });
+        ((source_origin, asked), (target_origin, task))
+    }
+
+    async fn signed_in(origin: &str, task: tokio::task::JoinHandle<bool>) -> bool {
+        let mut end = tokio::net::TcpStream::connect(origin.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        end.write_all(b"GET /asked HTTP/1.1\r\n\r\n").await.unwrap();
+        task.await.unwrap()
+    }
+
     /// A new account without a server address signs in at a server of its own
     /// domain, and nowhere else before the person has seen where.
     #[tokio::test]
     async fn a_new_account_signs_in_only_within_its_own_domain() {
         for (own, signs_in) in [("localhost", true), ("127.0.0.1", false)] {
-            let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let target_origin = format!("http://localhost:{}", target.local_addr().unwrap().port());
-            let session = session_body(&target_origin, true);
-            let target_task = tokio::spawn(async move {
-                let mut signed_in = false;
-                loop {
-                    let (mut stream, _) = target.accept().await.unwrap();
-                    let request = read_request_head(&mut stream).await;
-                    if request.starts_with("GET /asked ") {
-                        return signed_in;
-                    }
-                    signed_in |= request.to_ascii_lowercase().contains("authorization:");
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        session.len(),
-                        session
-                    );
-                    stream.write_all(response.as_bytes()).await.unwrap();
-                }
-            });
-            let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let source_origin = format!("http://{own}:{}", source.local_addr().unwrap().port());
-            let redirect = format!(
-                "HTTP/1.1 302 Found\r\nLocation: {target_origin}/.well-known/jmap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            let source_task = tokio::spawn(async move {
-                let (mut stream, _) = source.accept().await.unwrap();
-                read_request_head(&mut stream).await;
-                stream.write_all(redirect.as_bytes()).await.unwrap();
-            });
-
+            let ((source_origin, asked), (target_origin, target)) = leading_to_localhost(own).await;
             let connected = connect_from(
                 Owner::App,
                 "me@example.test",
@@ -2098,20 +2131,70 @@ pub(crate) mod tests {
                 false,
             )
             .await;
-            source_task.await.unwrap();
-            let mut end =
-                tokio::net::TcpStream::connect(target_origin.trim_start_matches("http://"))
-                    .await
-                    .unwrap();
-            end.write_all(b"GET /asked HTTP/1.1\r\n\r\n").await.unwrap();
-            assert_eq!(target_task.await.unwrap(), signs_in, "{own}");
+            // As the lookup of a new account asks.
+            let asked = asked.await.unwrap().to_ascii_lowercase();
+            assert!(asked.contains("accept: application/json\r\n"), "{asked}");
+            assert_eq!(signed_in(&target_origin, target).await, signs_in, "{own}");
             match connected {
                 Ok(connected) => assert_eq!(connected.base_url, source_origin),
                 Err(CoreError::JmapElsewhere(found)) => {
                     assert!(!signs_in, "{own}");
                     assert_eq!(found.url, target_origin);
+                    assert!(found.is_for("ada@Example.test"));
+                    assert!(!found.is_for("ada@example.net"));
                 }
                 Err(error) => panic!("{own}: {error}"),
+            }
+        }
+    }
+
+    /// An address the person typed is followed to a server of another domain.
+    /// One the app filled in isn't, and nobody signs in there.
+    #[tokio::test]
+    async fn only_a_typed_address_is_followed_to_another_domain() {
+        for typed in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            );
+            let core = crate::Core::start_mail_ui_with_credentials(
+                crate::config::Paths::for_tests(directory.path()),
+                Arc::new(store),
+            )
+            .await
+            .unwrap();
+            let ((source_origin, _), (target_origin, target)) =
+                leading_to_localhost("127.0.0.1").await;
+            let args = AddPasswordAccountArgs {
+                email: "me@example.test".into(),
+                display_name: None,
+                username: String::new(),
+                password: "api-token".into(),
+                mail_protocol: MailProtocol::Jmap,
+                jmap_url: source_origin,
+                ews_url: String::new(),
+                incoming_host: String::new(),
+                incoming_port: 0,
+                smtp_host: String::new(),
+                smtp_port: 0,
+                smtp_password: None,
+                connection: MailConnectionSettings::new(
+                    ConnectionSecurity::Tls,
+                    ConnectionSecurity::Tls,
+                ),
+            };
+            let added = core.add_account_password_named(args, None, typed).await;
+            assert_eq!(signed_in(&target_origin, target).await, typed);
+            match added {
+                Ok(account) => {
+                    assert!(typed);
+                    core.remove_account(account.id).await.unwrap();
+                }
+                Err(CoreError::JmapElsewhere(found)) => {
+                    assert!(!typed);
+                    assert_eq!(found.url, target_origin);
+                }
+                Err(error) => panic!("{typed}: {error}"),
             }
         }
     }

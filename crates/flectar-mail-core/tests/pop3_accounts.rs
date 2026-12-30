@@ -1015,13 +1015,13 @@ async fn a_new_account_sends_with_the_name_typed_for_it() {
     };
     let too_long = Some("x".repeat(257));
     assert!(
-        core.add_account_password_named(args(), too_long)
+        core.add_account_password_named(args(), too_long, true)
             .await
             .is_err()
     );
     for name in [" Alex\nRivera ", "Someone Else"] {
         let account = core
-            .add_account_password_named(args(), Some(name.into()))
+            .add_account_password_named(args(), Some(name.into()), true)
             .await
             .unwrap();
         let config = core

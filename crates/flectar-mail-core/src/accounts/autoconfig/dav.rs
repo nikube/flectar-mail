@@ -202,6 +202,13 @@ pub(super) fn in_domain(host: &str, domain: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('.'))
 }
 
+/// Whether the certificate of the server at `host` proves that it belongs to
+/// `domain`. Below a domain that many people have names under, such as
+/// eu.org, it proves only that name.
+pub(super) fn belongs_to(host: &str, domain: &str) -> bool {
+    in_domain(host, domain) && registrable(host) == registrable(domain)
+}
+
 /// The registrable domain of `host`, or the host itself.
 pub(super) fn registrable(host: &str) -> String {
     psl::domain_str(host).unwrap_or(host).to_owned()

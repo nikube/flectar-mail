@@ -4879,14 +4879,16 @@ impl CoreMailSource {
 
     /// Adds or edits a password account. The error stays whole, so that a
     /// certificate issued for other names can be shown (#891). A new one
-    /// sends with `sender_name`.
+    /// sends with `sender_name`. `typed` is false for a JMAP address that the
+    /// app filled in.
     pub async fn add_password_account(
         &self,
         args: AddPasswordAccountArgs,
         sender_name: Option<String>,
+        typed: bool,
     ) -> Result<Account, flectar_mail_core::error::CoreError> {
         self.core
-            .add_account_password_named(args, sender_name)
+            .add_account_password_named(args, sender_name, typed)
             .await
     }
 

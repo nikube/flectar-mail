@@ -3935,15 +3935,19 @@ impl Core {
     }
 
     pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
-        self.add_account_password_named(args, None).await
+        self.add_account_password_named(args, None, true).await
     }
 
     /// As [`Self::add_account_password`], where a new account sends with the
     /// name `sender_name` (#1483). An account that is edited keeps its own.
+    /// `typed` is false for a JMAP address that the app filled in. One that
+    /// leads to a server of another domain then ends in
+    /// [`CoreError::JmapElsewhere`] before signing in.
     pub async fn add_account_password_named(
         &self,
         args: AddPasswordAccountArgs,
         sender_name: Option<String>,
+        typed: bool,
     ) -> Result<Account> {
         let sender_name = sender_identities::chosen_sender_name(sender_name)?;
         net::tls::trusted_certificates(&args.connection.trusted_certificate_pem)?;
@@ -4205,8 +4209,13 @@ impl Core {
                         &args.jmap_url,
                         crate::jmap::client::SessionAccount::Own(None),
                         // Nobody has seen where the domain's own address
-                        // leads when a new account names no server.
-                        names_jmap_server || existing.is_some(),
+                        // leads when a new account names no server, or
+                        // where one that the app filled in does.
+                        if names_jmap_server {
+                            typed
+                        } else {
+                            existing.is_some()
+                        },
                     ),
                 )
                 .await?

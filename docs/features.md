@@ -444,9 +444,14 @@ server of another domain waits until you tick **I checked this server and trust
 it**, also when your own domain's website leads there. Only a server that the
 provider's own configuration or the public database names over HTTPS needs no
 tick. A server outside your domain that DNS or an unencrypted file names isn't
-contacted before the tick, and is offered only if no other one answered. If
-nothing was found and you connect with an empty address, the domain's own
-address is asked once more under the same rule.
+contacted before the tick, and is offered only if no other one answered. For an
+address directly at a domain that many people have names under, such as eu.org,
+that includes the servers below it.
+
+Connecting asks the server once more. If the address filled in, or your domain's
+own when the field is empty, leads to another domain then, the app doesn't sign
+in and shows that server for you to confirm. An address you typed yourself is
+followed where it leads.
 
 IMAP stays chosen when a domain has both, and **Use JMAP** under the address
 changes the form over. JMAP may need a different password there, or an API token.
