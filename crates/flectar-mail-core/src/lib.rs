@@ -24906,7 +24906,7 @@ fn revert_action_in(
                     let mut src = before.first().copied().unwrap_or(src);
                     let mut src_uid = src_uid;
                     // The moves before it can have failed while it waited.
-                    if action.state != "done"
+                    if action.kind.is_empty()
                         && let Some(first) =
                             queue::not_moved_from(tx, mid, action.id, (src, src_uid))?
                     {

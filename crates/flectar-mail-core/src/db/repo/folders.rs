@@ -673,7 +673,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
 /// Whether the folder is here and, as far as known, on the server too.
 pub fn is_listed(conn: &Connection, id: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1 AND missing_on_server = 0)",
+        "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1)",
         params![id],
         |row| row.get(0),
     )?)

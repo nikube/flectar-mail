@@ -89,7 +89,7 @@ fn leaving_trash_sql(account: &str, moves: &str) -> String {
           EXISTS (SELECT 1 FROM pending_actions mv
                   JOIN pending_actions leaving ON leaving.id = mv.id
                     OR (leaving.message_id = mv.message_id AND leaving.id < mv.id
-                        AND leaving.state = 'failed')
+                        AND leaving.state = 'none')
                   JOIN folders f ON f.id = json_extract(leaving.payload, '$.srcFolderId')
                   WHERE mv.account_id = {account} AND {moves}
                     AND mv.kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')

@@ -794,7 +794,7 @@ pub(crate) fn not_moved_from(
 /// it is nowhere.
 pub(crate) fn take_back_moves_into(conn: &rusqlite::Connection, gone: i64) -> Result<Vec<i64>> {
     let mut threads = Vec::new();
-    for message_id in repo::actions::messages_moving_into(conn, gone)? {
+    for message_id in repo::actions::messages_moving_into(conn, -gone)? {
         let Some(row) = repo::messages::get_row(conn, message_id)? else {
             continue;
         };
