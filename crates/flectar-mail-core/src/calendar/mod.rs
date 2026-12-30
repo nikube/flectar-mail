@@ -792,6 +792,24 @@ pub fn find_join_url(text: &str) -> Option<String> {
     })
 }
 
+/// `location` with a new kMeet room after what it says, or as it is when it
+/// already has a meeting link. kMeet opens a room when the first person
+/// follows its link, so making one asks nothing of a server, and 64 random
+/// bits keep others from guessing it.
+pub fn with_video_room(location: &str) -> String {
+    if find_join_url(location).is_some() {
+        return location.to_owned();
+    }
+    let room = format!(
+        "https://kmeet.infomaniak.com/meet-{:016x}",
+        rand::random::<u64>()
+    );
+    match location.trim() {
+        "" => room,
+        place => format!("{place}, {room}"),
+    }
+}
+
 /// The first meeting link written in an event's location, else in its
 /// description.
 pub fn meeting_link_in(location: Option<&str>, description: Option<&str>) -> Option<String> {
@@ -3205,6 +3223,23 @@ mod tests {
         ] {
             assert!(!is_meeting_link(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_video_room_goes_after_the_place_and_only_once() {
+        let room = with_video_room(" ");
+        assert!(room.starts_with("https://kmeet.infomaniak.com/meet-"));
+        assert_eq!(find_join_url(&room).as_deref(), Some(room.as_str()));
+        assert_ne!(with_video_room(""), room, "each event gets its own");
+
+        let both = with_video_room("Room 2 ");
+        assert!(both.starts_with("Room 2, https://kmeet.infomaniak.com/meet-"));
+        assert!(find_join_url(&both).is_some());
+        assert_eq!(with_video_room(&both), both);
+        assert_eq!(
+            with_video_room("https://zoom.us/j/1"),
+            "https://zoom.us/j/1"
+        );
     }
 
     #[test]
