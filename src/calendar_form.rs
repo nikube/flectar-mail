@@ -7,7 +7,7 @@ use crate::{
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
-use flectar_mail_core::calendar::find_join_url;
+use flectar_mail_core::calendar::with_video_room;
 use flectar_mail_core::models::Address;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
@@ -885,24 +885,6 @@ pub(crate) fn unsaved(app: &AppWindow) -> bool {
     !form.invoke_unchanged() || (shown && form.get_unread_times())
 }
 
-/// `location` with a new kMeet room after what it says, or as it is when it
-/// already has a meeting link. kMeet opens a room when the first person
-/// follows its link, so making one asks nothing of a server, and 64 random
-/// bits keep others from guessing it.
-fn with_video_room(location: &str) -> String {
-    if find_join_url(location).is_some() {
-        return location.to_owned();
-    }
-    let room = format!(
-        "https://kmeet.infomaniak.com/meet-{:016x}",
-        rand::random::<u64>()
-    );
-    match location.trim() {
-        "" => room,
-        place => format!("{place}, {room}"),
-    }
-}
-
 pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let state = Rc::new(RefCell::new(CalendarForm::default()));
     {
@@ -1346,23 +1328,6 @@ mod tests {
         assert_eq!(
             standard.rule(false).unwrap(),
             "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2;COUNT=4"
-        );
-    }
-
-    #[test]
-    fn a_video_room_goes_after_the_place_and_only_once() {
-        let room = with_video_room(" ");
-        assert!(room.starts_with("https://kmeet.infomaniak.com/meet-"));
-        assert_eq!(find_join_url(&room).as_deref(), Some(room.as_str()));
-        assert_ne!(with_video_room(""), room, "each event gets its own");
-
-        let both = with_video_room("Room 2 ");
-        assert!(both.starts_with("Room 2, https://kmeet.infomaniak.com/meet-"));
-        assert!(find_join_url(&both).is_some());
-        assert_eq!(with_video_room(&both), both);
-        assert_eq!(
-            with_video_room("https://zoom.us/j/1"),
-            "https://zoom.us/j/1"
         );
     }
 
