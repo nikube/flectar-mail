@@ -97,6 +97,13 @@ pub(super) fn inbox() -> (
     ((dir, runtime, app), state)
 }
 
+fn gmail_promotions(account_id: i64) -> Scope {
+    Scope::GmailCategory {
+        account_id,
+        category: flectar_mail_core::models::GmailCategory::Promotions,
+    }
+}
+
 #[test]
 fn drops_resolve_by_scope_not_by_mailbox_name() {
     let (_alive, mut state) = inbox();
@@ -149,6 +156,7 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
     for (listed, from) in [
         (Scope::Unified(StandardMailbox::Inbox), Some(10)),
         (Scope::Important, Some(10)),
+        (gmail_promotions(1), Some(10)),
         (Scope::Folder(14), Some(14)),
         (Scope::Unified(StandardMailbox::Starred), None),
         (Scope::Snoozed, None),
@@ -161,6 +169,18 @@ fn drops_resolve_by_scope_not_by_mailbox_name() {
             "{listed:?}"
         );
     }
+
+    // The mail of a Gmail category is in the Inbox already, and none can be
+    // put in one.
+    state.set_scope(gmail_promotions(1));
+    for (inbox, account_id, folder_id) in [
+        (account(StandardMailbox::Inbox), 1, 10),
+        (Scope::UNIFIED_INBOX, -1, -1),
+    ] {
+        assert!(resolve_single_mail_drop(&state, &item, inbox, account_id, folder_id).is_err());
+    }
+    state.set_scope(Scope::Folder(14));
+    assert!(resolve_single_mail_drop(&state, &item, gmail_promotions(1), 1, -1).is_err());
 
     // Shown in the custom folder, the mail can still go to the Trash
     // mailbox of the same name.

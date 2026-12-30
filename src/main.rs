@@ -1100,7 +1100,7 @@ fn listed_folder(state: &InboxState, account_id: i64, from: Option<Scope>) -> Op
     let mailbox = match from? {
         Scope::Folder(id) => return Some(id),
         Scope::Unified(mailbox) | Scope::Account { mailbox, .. } => mailbox,
-        Scope::Important | Scope::Other => StandardMailbox::Inbox,
+        Scope::Important | Scope::Other | Scope::GmailCategory { .. } => StandardMailbox::Inbox,
         Scope::Snoozed | Scope::Scheduled | Scope::Label { .. } => return None,
     };
     standard_mailbox_folder(state, account_id, mailbox)
@@ -1190,6 +1190,7 @@ fn resolve_mail_move(
     // the name of the list doesn't say which one it is.
     let listed_as = match from {
         Some(Scope::Unified(mailbox) | Scope::Account { mailbox, .. }) => Some(mailbox),
+        Some(Scope::GmailCategory { .. }) => Some(StandardMailbox::Inbox),
         _ => None,
     };
     if from == Some(target_scope) {
@@ -1292,6 +1293,10 @@ fn resolve_mail_move(
         // Only a draft can be scheduled, from the composer.
         Scope::Scheduled => {
             return Err("Scheduled is not a drop destination".to_owned());
+        }
+        // Gmail says which mail is in one of its categories.
+        Scope::GmailCategory { .. } => {
+            return Err("a Gmail category is not a drop destination".to_owned());
         }
         Scope::Folder(_) | Scope::Account { .. } => {
             let target = state
@@ -2010,7 +2015,9 @@ impl InboxState {
     /// none for a view across accounts.
     fn scope_account(&self) -> Option<i64> {
         match self.scope {
-            Scope::Account { account_id, .. } => Some(account_id),
+            Scope::Account { account_id, .. } | Scope::GmailCategory { account_id, .. } => {
+                Some(account_id)
+            }
             Scope::Folder(_) => self
                 .mailboxes
                 .iter()
@@ -2074,7 +2081,9 @@ impl InboxState {
             | Scope::Other
             | Scope::Snoozed
             | Scope::Scheduled => true,
-            Scope::Account { account_id, .. } => self.shows_account(account_id),
+            Scope::Account { account_id, .. } | Scope::GmailCategory { account_id, .. } => {
+                self.shows_account(account_id)
+            }
             Scope::Folder(_) => self
                 .mailboxes
                 .iter()

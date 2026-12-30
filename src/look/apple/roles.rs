@@ -32,6 +32,7 @@ pub(super) fn set(icons: &Icons<'_>, symbol: impl Fn(&'static [&'static str]) ->
     icons.set_calendar_add_filled(symbol(&["calendar.badge.plus"]));
     icons.set_calendar_filled(symbol(&["calendar"]));
     icons.set_calendar_plus(symbol(&["calendar.badge.plus"]));
+    icons.set_chat_filled(symbol(&["bubble.left.and.bubble.right"]));
     icons.set_check(symbol(&["checkmark"]));
     icons.set_check_circle(symbol(&["checkmark.circle"]));
     icons.set_chevron_down(symbol(&["chevron.down"]));

@@ -9,7 +9,7 @@
 //! stays stale. Rendered email documents are never kept per tab.
 
 use super::*;
-use crate::mail_scope::{LabelKind, category_named};
+use crate::mail_scope::{LabelKind, category_named, gmail_category_label};
 use chrono::NaiveDate;
 use flectar_mail_core::autolabel::Category;
 use i_slint_core::model::{ModelChangeListener, ModelChangeListenerContainer};
@@ -324,6 +324,14 @@ fn english_mailbox_title(location: &Location, title: &str) -> Option<MailTitle> 
         Scope::Account { mailbox, .. } => title
             .strip_suffix(&format!(" / {}", mailbox.label()))?
             .to_owned(),
+        Scope::GmailCategory { category, .. } => {
+            let name = gmail_category_label(category);
+            if title == name {
+                String::new()
+            } else {
+                title.strip_suffix(&format!(" / {name}"))?.to_owned()
+            }
+        }
         Scope::Folder(_) | Scope::Label { .. } => return None,
     };
     Some(MailTitle::Mailbox {
@@ -2012,7 +2020,8 @@ fn available_scope(scope: Scope, state: &InboxState) -> Option<Scope> {
             .iter()
             .any(|mailbox| mailbox.scope == Some(scope) && state.shows_account(mailbox.account_id))
             .then_some(scope),
-        Scope::Account { account_id, .. } => (state.shows_account(account_id)
+        Scope::Account { account_id, .. } | Scope::GmailCategory { account_id, .. } => (state
+            .shows_account(account_id)
             && state
                 .connected_accounts
                 .iter()
@@ -2397,6 +2406,10 @@ mod tests {
             title: title.into(),
             ..SavedTab::default()
         };
+        let forums = Scope::GmailCategory {
+            account_id: 3,
+            category: flectar_mail_core::models::GmailCategory::Forums,
+        };
         // Files from before kept every title as English text.
         let strip = TabStrip::restore(SavedTabs {
             tabs: vec![
@@ -2407,6 +2420,7 @@ mod tests {
                 tab(unified_archive, "", None, "Unified Archive"),
                 tab(Scope::Important, "", None, "Important"),
                 tab(Scope::Snoozed, "", None, "Snoozed"),
+                tab(forums, "", None, "Work / Personal / Forums"),
                 // A search was named after its mailbox too.
                 tab(Scope::UNIFIED_INBOX, "from:bob", None, "Unified Inbox"),
                 // A conversation is named by its subject, whatever the words,
@@ -2433,6 +2447,7 @@ mod tests {
                 mailbox(unified_archive, ""),
                 mailbox(Scope::Important, ""),
                 mailbox(Scope::Snoozed, ""),
+                mailbox(forums, "Work / Personal"),
                 mailbox(Scope::UNIFIED_INBOX, ""),
                 text("Unified Inbox"),
                 text("Lunch"),
@@ -3570,6 +3585,13 @@ mod tests {
         );
         assert_eq!(available_scope(sent(1), &state), None);
         assert_eq!(available_scope(sent(2), &state), Some(sent(2)));
+        let social = |account_id| Scope::GmailCategory {
+            account_id,
+            category: flectar_mail_core::models::GmailCategory::Social,
+        };
+        assert_eq!(available_scope(social(1), &state), None);
+        assert_eq!(available_scope(social(2), &state), Some(social(2)));
+        assert_eq!(available_scope(social(4), &state), None);
         assert_eq!(
             available_scope(Scope::UNIFIED_INBOX, &state),
             Some(Scope::UNIFIED_INBOX)
@@ -3578,6 +3600,8 @@ mod tests {
         // The selection moves to the profile's same mailbox.
         state.set_scope(sent(1));
         assert_eq!(state.scope, Scope::Unified(StandardMailbox::Sent));
+        state.set_scope(social(1));
+        assert_eq!(state.scope, Scope::UNIFIED_INBOX);
         state.set_scope(Scope::Folder(7));
         assert_eq!(state.scope, Scope::UNIFIED_INBOX);
         state.set_scope(Scope::Folder(8));

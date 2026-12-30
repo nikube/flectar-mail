@@ -285,6 +285,9 @@ pub(super) fn scope_owned_by(state: &InboxState, scope: Scope, account_id: i64) 
     match scope {
         Scope::Account {
             account_id: owner, ..
+        }
+        | Scope::GmailCategory {
+            account_id: owner, ..
         } => owner == account_id,
         Scope::Folder(_) => state
             .mailboxes

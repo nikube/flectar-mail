@@ -950,6 +950,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.mailbox.role == MailboxRole.spam ? Icons.alert-filled
                             : entry.mailbox.role == MailboxRole.trash ? Icons.trash-filled
                             : entry.mailbox.role == MailboxRole.drafts ? Icons.draft-filled
+                            : entry.mailbox.role == MailboxRole.gmail-primary ? (SidebarMetrics.plain-icons ? Icons.mail : Icons.mail-filled)
+                            : entry.mailbox.role == MailboxRole.gmail-social ? Icons.people-filled
+                            : entry.mailbox.role == MailboxRole.gmail-promotions ? Icons.tag-filled
+                            : entry.mailbox.role == MailboxRole.gmail-updates ? Icons.info-filled
+                            : entry.mailbox.role == MailboxRole.gmail-forums ? Icons.chat-filled
                             : entry.mailbox.scope == root.selected-scope ? Icons.folder-open-filled
                             : Icons.file-directory-filled;
                         selected: entry.mailbox.scope == root.selected-scope;
@@ -966,7 +971,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.mailbox.role == MailboxRole.spam ? MailIconPalette.spam
                             : entry.mailbox.role == MailboxRole.trash ? MailIconPalette.trash
                             : entry.mailbox.role == MailboxRole.drafts ? MailIconPalette.drafts
-                            : entry.mailbox.has_custom_color ? entry.mailbox.color
+                            : entry.mailbox.role == MailboxRole.none && entry.mailbox.has_custom_color ? entry.mailbox.color
                             : MailIconPalette.folders;
                         refused: entry.mailbox.refused;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }

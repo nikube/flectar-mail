@@ -1,6 +1,6 @@
 use crate::favicon::domain_from_address;
 use crate::list_columns::Columns;
-use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
+use crate::mail_scope::{LabelKind, Scope, StandardMailbox, gmail_category_label};
 use crate::recipient_field::{parse_address, recipient_entries};
 pub(crate) use flectar_mail_core::mime::own_html;
 use flectar_mail_core::repeated_text::RepeatedEnd;
@@ -17,7 +17,7 @@ use flectar_mail_core::{
         ArchiveFrom, BlockOffer, BlockResult, Calendar, CalendarChange, CalendarConnection,
         CalendarEvent, CancelledSend, CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs,
         ContactRecordCursor, ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn,
-        Favorite, FolderInfo, ForwardedMessage, Importance, InTrash, InvitationCard,
+        Favorite, FolderInfo, ForwardedMessage, GmailCategory, Importance, InTrash, InvitationCard,
         JmapAddressBooks, JmapCalendars, JmapContacts, KeptForSending, Label, ListOrder, ListOwner,
         ListedMail, MailGrouping, MailHistory, MailProfile, MailProtocol, MailRights, MailRule,
         MailboxBadgeCounts, MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary,
@@ -1722,7 +1722,7 @@ impl CoreMailSource {
                 .iter()
                 .map(|counts| counts.inbox.max(0) as usize)
                 .sum(),
-            mailboxes: mailbox_entries_with_counts(accounts, folders, local_mail, &badges),
+            mailboxes: mailbox_entries_with_counts(accounts, folders, local_mail, &badges, scope),
             unified_mailboxes: unified_mailbox_entries(&badges),
             sidebar_badges: sidebar_badges(&badges),
             non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
@@ -6304,8 +6304,10 @@ fn mailbox_entries_with_counts(
     folders: &[FolderInfo],
     local_mail: Option<i64>,
     badges: &[MailboxBadgeCounts],
+    open: Scope,
 ) -> Vec<MailboxEntry> {
     let mut entries = mailbox_entries(accounts, folders, local_mail);
+    add_gmail_categories(&mut entries, badges, open);
     let mut counts = None::<&MailboxBadgeCounts>;
     for entry in &mut entries {
         if counts.is_none_or(|counts| counts.account_id != entry.account_id) {
@@ -6329,6 +6331,9 @@ fn mailbox_entries_with_counts(
         });
         entry.count = match entry.scope {
             Some(Scope::Account { mailbox, .. }) => mailbox_badge(mailbox, counts),
+            Some(Scope::GmailCategory { category, .. }) => counts
+                .gmail_categories
+                .map_or(0, |unread| badge(unread[category as usize])),
             Some(Scope::Folder(folder_id)) => counts
                 .folders
                 .binary_search_by_key(&folder_id, |(id, _)| *id)
@@ -6337,6 +6342,61 @@ fn mailbox_entries_with_counts(
         };
     }
     entries
+}
+
+/// Puts Gmail's categories below the Inbox of each account that has mail in
+/// one besides Primary (#2002), and below the one whose category is `open`,
+/// which keeps its row when its last mail goes.
+fn add_gmail_categories(
+    entries: &mut Vec<MailboxEntry>,
+    badges: &[MailboxBadgeCounts],
+    open: Scope,
+) {
+    let shown = |account_id| {
+        matches!(open, Scope::GmailCategory { account_id: open, .. } if open == account_id)
+            || badges
+                .iter()
+                .any(|counts| counts.account_id == account_id && counts.gmail_categories.is_some())
+    };
+    let mut index = 0;
+    while let Some(entry) = entries.get_mut(index) {
+        index += 1;
+        let account_id = entry.account_id;
+        let is_inbox = entry.folder_id >= 0
+            && entry.scope
+                == Some(Scope::Account {
+                    account_id,
+                    mailbox: StandardMailbox::Inbox,
+                });
+        if !is_inbox || !shown(account_id) {
+            continue;
+        }
+        entry.has_children = true;
+        let inbox = entry.clone();
+        let categories = GmailCategory::ALL.map(|category| MailboxEntry {
+            folder_id: -1,
+            parent_folder_id: inbox.folder_id,
+            depth: inbox.depth + 1,
+            has_children: false,
+            can_create_children: false,
+            can_rename: false,
+            can_delete: false,
+            can_hide: false,
+            // Gmail says which mail is in one, thus none can be put there.
+            mail_rights: MailRights {
+                add: false,
+                ..inbox.mail_rights
+            },
+            label: gmail_category_label(category).to_owned(),
+            scope: Some(Scope::GmailCategory {
+                account_id,
+                category,
+            }),
+            ..inbox.clone()
+        });
+        entries.splice(index..index, categories);
+        index += GmailCategory::ALL.len();
+    }
 }
 
 fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
@@ -6446,7 +6506,8 @@ fn server_only_folders(scope: Scope, folders: &[FolderInfo]) -> Vec<i64> {
         | Scope::Other
         | Scope::Snoozed
         | Scope::Scheduled
-        | Scope::Label { .. } => {
+        | Scope::Label { .. }
+        | Scope::GmailCategory { .. } => {
             return Vec::new();
         }
     };
@@ -6538,7 +6599,9 @@ fn list_owner(scope: Scope) -> ListOwner {
         }
         Scope::Label { id, .. } => ListOwner::Label(id),
         Scope::Folder(id) => ListOwner::Folder(id),
-        Scope::Account { account_id, .. } => ListOwner::Account(account_id),
+        Scope::Account { account_id, .. } | Scope::GmailCategory { account_id, .. } => {
+            ListOwner::Account(account_id)
+        }
     }
 }
 
@@ -6606,6 +6669,14 @@ fn resolve_scope(scope: Scope, folders: &[FolderInfo], labels: &[Label]) -> Scop
             account_id: Some(account_id),
             ..unfiltered(standard_mailbox_view(mailbox), mailbox.label())
         },
+        Scope::GmailCategory {
+            account_id,
+            category,
+        } => ScopeResolution {
+            account_id: Some(account_id),
+            split_id: Some(category.split_id()),
+            ..unfiltered(View::Inbox, gmail_category_label(category))
+        },
     }
 }
 
@@ -6641,6 +6712,10 @@ fn validated_startup_scope(
         Scope::Account { account_id, .. } => mailbox_entries(accounts, folders, local_mail)
             .iter()
             .any(|mailbox| mailbox.account_id == account_id && mailbox.scope == Some(preferred))
+            .then_some(preferred),
+        Scope::GmailCategory { account_id, .. } => accounts
+            .iter()
+            .any(|account| account.id == account_id && account.mail_protocol == MailProtocol::Gmail)
             .then_some(preferred),
     };
     scope.unwrap_or(Scope::UNIFIED_INBOX).visible_for(accounts)
@@ -7684,7 +7759,13 @@ mod tests {
             },
         ];
 
-        let entries = mailbox_entries_with_counts(&[test_account()], &folders, None, &badges);
+        let entries = mailbox_entries_with_counts(
+            &[test_account()],
+            &folders,
+            None,
+            &badges,
+            Scope::UNIFIED_INBOX,
+        );
         let count = |scope| {
             entries
                 .iter()
@@ -7746,6 +7827,104 @@ mod tests {
     }
 
     #[test]
+    fn gmails_categories_are_below_the_inbox_that_has_mail_in_them() {
+        let account = |id| Account {
+            id,
+            provider: Provider::Gmail,
+            mail_protocol: MailProtocol::Gmail,
+            ..test_account()
+        };
+        let accounts = [account(1), account(2)];
+        let folders = [(1, 10), (2, 20)].map(|(account_id, id)| FolderInfo {
+            id,
+            account_id,
+            parent_id: None,
+            display_name: "INBOX".into(),
+            is_jmap: false,
+            path: "INBOX".into(),
+            delimiter: Some("/".into()),
+            role: Some("inbox".into()),
+            selectable: true,
+            can_create_children: false,
+            can_rename: false,
+            can_delete: false,
+            mail_rights: Default::default(),
+        });
+        let badges = [
+            MailboxBadgeCounts {
+                account_id: 1,
+                inbox: 9,
+                gmail_categories: Some([4, 0, 5, 1, 0]),
+                ..Default::default()
+            },
+            MailboxBadgeCounts {
+                account_id: 2,
+                inbox: 3,
+                ..Default::default()
+            },
+        ];
+        let shown = |open| {
+            mailbox_entries_with_counts(&accounts, &folders, None, &badges, open)
+                .into_iter()
+                .filter(|entry| entry.has_children || entry.depth > 0)
+                .map(|entry| {
+                    // Gmail alone says which mail is in one.
+                    assert_eq!(entry.mail_rights.add, entry.has_children);
+                    (
+                        entry.account_id,
+                        entry.parent_folder_id,
+                        entry.scope.unwrap().to_string(),
+                        entry.count,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = |account: i64, parent, scope: &str, count| {
+            (
+                account,
+                parent,
+                scope.replace('#', &account.to_string()),
+                count,
+            )
+        };
+        let first = [
+            row(1, -1, "Account:#:Inbox", 9),
+            row(1, 10, "GmailCategory:#:Primary", 4),
+            row(1, 10, "GmailCategory:#:Social", 0),
+            row(1, 10, "GmailCategory:#:Promotions", 5),
+            row(1, 10, "GmailCategory:#:Updates", 1),
+            row(1, 10, "GmailCategory:#:Forums", 0),
+        ];
+        assert_eq!(shown(Scope::UNIFIED_INBOX), first);
+
+        // The last mail of the second account's Forums went while it is open.
+        let forums = Scope::GmailCategory {
+            account_id: 2,
+            category: GmailCategory::Forums,
+        };
+        let both = shown(forums);
+        assert_eq!(both[..first.len()], first);
+        assert_eq!(both.len(), 2 * first.len());
+        assert_eq!(both[6], row(2, -1, "Account:#:Inbox", 3));
+        assert_eq!(both[11], row(2, 20, "GmailCategory:#:Forums", 0));
+
+        let resolved = resolve_scope(forums, &folders, &[]);
+        assert_eq!(resolved.account_id, Some(2));
+        assert_eq!(resolved.view, View::Inbox);
+        assert_eq!(resolved.split_id, Some(GmailCategory::Forums.split_id()));
+
+        // The app starts with it open, unless its account is gone or not at
+        // Gmail any more.
+        let start =
+            |accounts: &[Account]| validated_startup_scope(forums, accounts, &folders, None, &[]);
+        assert_eq!(start(&accounts), forums);
+        assert_ne!(start(&accounts[..1]), forums);
+        let mut imap = accounts.clone();
+        imap[1].mail_protocol = MailProtocol::Imap;
+        assert_eq!(start(&imap), Scope::UNIFIED_INBOX);
+    }
+
+    #[test]
     fn a_jmap_scheduled_mailbox_is_scheduled_rather_than_a_folder() {
         let folder = |id, name: &str, role: Option<&str>| FolderInfo {
             id,
@@ -7767,7 +7946,13 @@ mod tests {
             folder(2, "Scheduled", Some("scheduled")),
             folder(3, "Projects", None),
         ];
-        let entries = mailbox_entries_with_counts(&[test_account()], &folders, None, &[]);
+        let entries = mailbox_entries_with_counts(
+            &[test_account()],
+            &folders,
+            None,
+            &[],
+            Scope::UNIFIED_INBOX,
+        );
         let shown = entries
             .iter()
             .filter_map(|entry| match entry.scope {

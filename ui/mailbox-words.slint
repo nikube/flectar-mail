@@ -2,7 +2,8 @@ import { MailboxRole, MailboxTitle, MailLabelRow } from "models.slint";
 
 // Standard mailboxes are named in the interface's language, and so are the
 // automatic categories (Marketing, News, Social and Pitch), which have roles
-// of their own while they keep the names the app gave them. Folders, saved
+// of their own while they keep the names the app gave them, and Gmail's
+// categories. Folders, saved
 // searches and the other labels keep the names their accounts and users gave
 // them.
 export global MailboxWords {
@@ -25,6 +26,12 @@ export global MailboxWords {
             // Partnership, sponsorship and similar offers from unknown senders.
             return @tr("category" => "Pitch");
         }
+        // The names Gmail has for its categories in each language.
+        if role == MailboxRole.gmail-primary { return @tr("Gmail category" => "Primary"); }
+        if role == MailboxRole.gmail-social { return @tr("Gmail category" => "Social"); }
+        if role == MailboxRole.gmail-promotions { return @tr("Gmail category" => "Promotions"); }
+        if role == MailboxRole.gmail-updates { return @tr("Gmail category" => "Updates"); }
+        if role == MailboxRole.gmail-forums { return @tr("Gmail category" => "Forums"); }
         return "";
     }
 

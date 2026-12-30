@@ -635,6 +635,10 @@
       "path": "sources/maximize.svg",
       "sha256": "ec608f4e02fa0f9ec9da6b0b9b50b4796def96462d2095211ea2714b740db35b"
     },
+    "messages-square": {
+      "path": "sources/messages-square.svg",
+      "sha256": "7701b2340a9ee0fd9713611dd3ff12d6e390c1eaf459c70efc69994adb6d7a4a"
+    },
     "minimize": {
       "path": "sources/minimize.svg",
       "sha256": "9a873133e7a6d9d0a2edfc48c995e8c4a23d07d9569706943a0343adae08cdbe"

@@ -1954,6 +1954,7 @@ pub(super) fn scope_matches(email: &MailMessage, scope: Scope) -> bool {
             account_id,
             mailbox,
         } => email.account_id == account_id && in_mailbox(mailbox),
+        Scope::GmailCategory { account_id, .. } => email.account_id == account_id,
         Scope::Label { id, .. } => email.labels.contains(&id),
         // These scopes are filtered by the core query before projection. Their
         // stable route/folder ids are intentionally not duplicated in every UI
@@ -2743,6 +2744,8 @@ pub(super) fn make_mailbox_rows(
     for mailbox in mailboxes
         .iter()
         .filter(|mailbox| !mailbox.is_account && mailbox.count > 0)
+        // The Inbox counts the mail of Gmail's categories already.
+        .filter(|mailbox| !matches!(mailbox.scope, Some(Scope::GmailCategory { .. })))
     {
         let contribution = match mailbox.scope {
             Some(Scope::Account {
@@ -2931,6 +2934,14 @@ fn open_folder_refusal<'a>(
     mailboxes: &[MailboxEntry],
     refusals: &'a HashMap<i64, String>,
 ) -> Option<(i64, &'a str)> {
+    // The mail of a Gmail category comes with the Inbox.
+    let scope = match scope {
+        Scope::GmailCategory { account_id, .. } => Scope::Account {
+            account_id,
+            mailbox: StandardMailbox::Inbox,
+        },
+        scope => scope,
+    };
     let folder_id = mailboxes
         .iter()
         .find(|mailbox| {
@@ -2970,6 +2981,15 @@ pub(super) fn scope_title(
         Scope::Account { .. } => MailTitle::Mailbox {
             scope,
             account: entry()
+                .map(|entry| entry.context.clone())
+                .unwrap_or_default(),
+        },
+        // The row goes once no mail is in a category, the account's stays.
+        Scope::GmailCategory { account_id, .. } => MailTitle::Mailbox {
+            scope,
+            account: mailboxes
+                .iter()
+                .find(|entry| entry.is_account && entry.account_id == account_id)
                 .map(|entry| entry.context.clone())
                 .unwrap_or_default(),
         },
@@ -4571,6 +4591,77 @@ mod tests {
         assert_eq!(count(&excluded, "Account:1:Spam"), "5");
         assert_eq!(count(&excluded, "Account:1:Trash"), "3");
         assert_eq!(count(&excluded, "Folder:10"), "13");
+    }
+
+    #[test]
+    fn a_closed_inbox_counts_the_mail_of_gmails_categories_once() {
+        let entry = |folder_id, parent_folder_id, scope, count| MailboxEntry {
+            account_id: 1,
+            folder_id,
+            parent_folder_id,
+            depth: usize::from(parent_folder_id >= 0),
+            has_children: folder_id >= 0,
+            is_standard: scope != Scope::Folder(0),
+            is_selectable: true,
+            can_create_children: false,
+            can_rename: false,
+            can_delete: false,
+            can_hide: false,
+            label: String::new(),
+            scope: Some(scope),
+            context: "Work".into(),
+            detail: String::new(),
+            avatar: String::new(),
+            is_account: false,
+            spam_trash_overlap: 0,
+            count,
+            mail_rights: Default::default(),
+        };
+        let inbox = Scope::Account {
+            account_id: 1,
+            mailbox: StandardMailbox::Inbox,
+        };
+        let promotions = Scope::GmailCategory {
+            account_id: 1,
+            category: flectar_mail_core::models::GmailCategory::Promotions,
+        };
+        let mut account = entry(-1, -1, Scope::Folder(0), 0);
+        account.scope = None;
+        account.is_account = true;
+        let mailboxes = [
+            account,
+            entry(10, -1, inbox, 9),
+            entry(-1, 10, promotions, 5),
+        ];
+        let rows = |collapsed: &HashSet<i64>| {
+            make_mailbox_rows(&mailboxes, &HashMap::new(), &[], collapsed, false)
+                .iter()
+                .map(|row| (row.role, row.count.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let closed = [
+            (MailboxRole::None, "9".to_owned()),
+            (MailboxRole::Inbox, "9".to_owned()),
+        ];
+        assert_eq!(rows(&HashSet::from([10])), closed);
+        let open = rows(&HashSet::new());
+        assert_eq!(open[..2], closed);
+        assert_eq!(open[2], (MailboxRole::GmailPromotions, "5".to_owned()));
+
+        // Its title names the account, with or without its row.
+        let title = MailTitle::Mailbox {
+            scope: promotions,
+            account: "Work".into(),
+        };
+        assert_eq!(scope_title(promotions, &mailboxes, &[]), title);
+        assert_eq!(scope_title(promotions, &mailboxes[..2], &[]), title);
+
+        // What the server says about the Inbox goes for its categories too.
+        let refusals = HashMap::from([(10, "NO".to_owned())]);
+        assert_eq!(
+            open_folder_refusal(promotions, &mailboxes, &refusals),
+            Some((10, "NO"))
+        );
     }
 
     #[test]

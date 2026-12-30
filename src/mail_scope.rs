@@ -7,7 +7,7 @@
 
 use crate::MailboxRole;
 use flectar_mail_core::autolabel::Category;
-use flectar_mail_core::models::{Account, Label};
+use flectar_mail_core::models::{Account, GmailCategory, Label};
 use std::{fmt, str::FromStr};
 
 /// Mailboxes every account presents, in sidebar order.
@@ -131,6 +131,29 @@ pub(crate) fn label_role(label: &Label) -> MailboxRole {
     label_category(label).map_or(MailboxRole::None, category_role)
 }
 
+/// The name of one of Gmail's categories in the scope's key, which saved tabs
+/// keep (#2002).
+pub(crate) const fn gmail_category_label(category: GmailCategory) -> &'static str {
+    match category {
+        GmailCategory::Primary => "Primary",
+        GmailCategory::Social => "Social",
+        GmailCategory::Promotions => "Promotions",
+        GmailCategory::Updates => "Updates",
+        GmailCategory::Forums => "Forums",
+    }
+}
+
+/// The window names one of Gmail's categories by its role, in its own language.
+pub(crate) const fn gmail_category_role(category: GmailCategory) -> MailboxRole {
+    match category {
+        GmailCategory::Primary => MailboxRole::GmailPrimary,
+        GmailCategory::Social => MailboxRole::GmailSocial,
+        GmailCategory::Promotions => MailboxRole::GmailPromotions,
+        GmailCategory::Updates => MailboxRole::GmailUpdates,
+        GmailCategory::Forums => MailboxRole::GmailForums,
+    }
+}
+
 /// A selectable mail view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
@@ -153,6 +176,11 @@ pub(crate) enum Scope {
         account_id: i64,
         mailbox: StandardMailbox,
     },
+    /// The mail of one account's Inbox that Gmail has in one of its categories.
+    GmailCategory {
+        account_id: i64,
+        category: GmailCategory,
+    },
 }
 
 impl Default for Scope {
@@ -170,9 +198,12 @@ impl Scope {
                 matches!(mailbox, StandardMailbox::Sent | StandardMailbox::Drafts)
             }
             Self::Scheduled => true,
-            Self::Important | Self::Other | Self::Snoozed | Self::Label { .. } | Self::Folder(_) => {
-                false
-            }
+            Self::Important
+            | Self::Other
+            | Self::Snoozed
+            | Self::Label { .. }
+            | Self::Folder(_)
+            | Self::GmailCategory { .. } => false,
         }
     }
 
@@ -186,13 +217,14 @@ impl Scope {
     }
 
     /// The same place across every shown account: an account's standard
-    /// mailbox becomes the unified one, and its folders and labels the
-    /// unified inbox.
+    /// mailbox becomes the unified one, and its folders, labels and Gmail
+    /// categories the unified inbox.
     #[must_use]
     pub(crate) const fn unified(self) -> Self {
         match self {
             Self::Account { mailbox, .. } => Self::Unified(mailbox),
             Self::Folder(_)
+            | Self::GmailCategory { .. }
             | Self::Label {
                 kind: LabelKind::Account,
                 ..
@@ -225,6 +257,16 @@ impl Scope {
                     }
                 )
             )
+            || matches!(
+                (self, target),
+                (
+                    Self::GmailCategory { account_id, .. },
+                    Self::Account {
+                        account_id: other,
+                        mailbox: StandardMailbox::Inbox,
+                    }
+                ) if account_id == other
+            )
     }
 
     /// The standard mailbox this scope shows, which the window names in its
@@ -236,6 +278,7 @@ impl Scope {
             Self::Other => MailboxRole::Other,
             Self::Snoozed => MailboxRole::Snoozed,
             Self::Scheduled => MailboxRole::Scheduled,
+            Self::GmailCategory { category, .. } => gmail_category_role(category),
             Self::Label { .. } | Self::Folder(_) => MailboxRole::None,
         }
     }
@@ -259,6 +302,7 @@ impl Scope {
 const UNIFIED_PREFIX: &str = "Unified ";
 const FOLDER_PREFIX: &str = "Folder:";
 const ACCOUNT_PREFIX: &str = "Account:";
+const GMAIL_CATEGORY_PREFIX: &str = "GmailCategory:";
 
 impl fmt::Display for Scope {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -273,7 +317,19 @@ impl fmt::Display for Scope {
             Self::Account {
                 account_id,
                 mailbox,
-            } => write!(formatter, "{ACCOUNT_PREFIX}{account_id}:{}", mailbox.label()),
+            } => write!(
+                formatter,
+                "{ACCOUNT_PREFIX}{account_id}:{}",
+                mailbox.label()
+            ),
+            Self::GmailCategory {
+                account_id,
+                category,
+            } => write!(
+                formatter,
+                "{GMAIL_CATEGORY_PREFIX}{account_id}:{}",
+                gmail_category_label(*category)
+            ),
         }
     }
 }
@@ -308,6 +364,16 @@ impl FromStr for Scope {
             return Ok(Self::Account {
                 account_id: id(account_id)?,
                 mailbox: StandardMailbox::from_label(label).ok_or_else(error)?,
+            });
+        }
+        if let Some(rest) = key.strip_prefix(GMAIL_CATEGORY_PREFIX) {
+            let (account_id, label) = rest.split_once(':').ok_or_else(error)?;
+            return Ok(Self::GmailCategory {
+                account_id: id(account_id)?,
+                category: GmailCategory::ALL
+                    .into_iter()
+                    .find(|category| gmail_category_label(*category) == label)
+                    .ok_or_else(error)?,
             });
         }
         if let Some((prefix, label_id)) = key.split_once(':')
@@ -433,6 +499,13 @@ mod tests {
         assert!(Scope::Other.shows_mail_in(inbox(1)));
         assert!(!Scope::Important.shows_mail_in(archive));
         assert!(!inbox(1).shows_mail_in(inbox(2)));
+        let promotions = Scope::GmailCategory {
+            account_id: 1,
+            category: GmailCategory::Promotions,
+        };
+        assert!(promotions.shows_mail_in(inbox(1)));
+        assert!(!promotions.shows_mail_in(inbox(2)));
+        assert!(!promotions.shows_mail_in(archive));
     }
     use flectar_mail_core::models::{AuthKind, MailProtocol, Provider};
 
@@ -474,6 +547,12 @@ mod tests {
         }
         for kind in [LabelKind::Category, LabelKind::Global, LabelKind::Account] {
             scopes.push(Scope::Label { kind, id: 7 });
+        }
+        for category in GmailCategory::ALL {
+            scopes.push(Scope::GmailCategory {
+                account_id: 42,
+                category,
+            });
         }
         scopes
     }

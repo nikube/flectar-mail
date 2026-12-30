@@ -124,6 +124,9 @@ def build(sources):
             solid(p("cloud", 0, attrs={"transform": "translate(0 -2)"})),
             lines("cloud-sync", 0, 1, 3, 4)),
             "Complete solid cloud with separated original sync arrows in the foreground."),
+        "chat": Recipe("messages-square", over(
+            solid(p("messages-square", 1, append="V9Z")), solid(p("messages-square", 0))),
+            "Close hidden rear bubble; separate original solid foreground bubble."),
         "compose": Recipe("square-pen", compose,
             "Solid square and pencil with transparent separation."),
         "contacts": Recipe("contact-round", group(

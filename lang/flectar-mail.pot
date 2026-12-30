@@ -16553,6 +16553,31 @@ msgid "Pitch"
 msgstr ""
 
 #: ui/mailbox-words.slint
+msgctxt "Gmail category"
+msgid "Primary"
+msgstr ""
+
+#: ui/mailbox-words.slint
+msgctxt "Gmail category"
+msgid "Social"
+msgstr ""
+
+#: ui/mailbox-words.slint
+msgctxt "Gmail category"
+msgid "Promotions"
+msgstr ""
+
+#: ui/mailbox-words.slint
+msgctxt "Gmail category"
+msgid "Updates"
+msgstr ""
+
+#: ui/mailbox-words.slint
+msgctxt "Gmail category"
+msgid "Forums"
+msgstr ""
+
+#: ui/mailbox-words.slint
 msgid "Unified Starred"
 msgstr ""
 

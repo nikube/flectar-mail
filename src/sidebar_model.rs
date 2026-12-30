@@ -1,7 +1,8 @@
 //! Visible sidebar projection and batched, retained Slint model updates.
 use super::*;
-use crate::mail_scope::category_role;
+use crate::mail_scope::{category_role, gmail_category_role};
 use flectar_mail_core::autolabel::Category;
+use flectar_mail_core::models::GmailCategory;
 
 pub(super) type SidebarModel = crate::retained_model::RetainedModel<SidebarRow>;
 const MAX_ANIMATED_SIDEBAR_ROWS: usize = 256;
@@ -337,6 +338,7 @@ pub(super) fn reload_mailbox_names(app: &AppWindow) {
         .into_iter()
         .map(StandardMailbox::role)
         .chain(Category::ALL.into_iter().map(category_role))
+        .chain(GmailCategory::ALL.into_iter().map(gmail_category_role))
         .map(|role| (role, words.invoke_name(role).to_lowercase()))
         .collect();
     MAILBOX_NAMES.set(MailboxNames(names));
