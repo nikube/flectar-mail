@@ -742,23 +742,30 @@ pub(super) fn refresh() {
             let Ok(settings) = core.translation_settings().await else {
                 return;
             };
-            let key_saved = if settings.service.is_empty() {
-                false
-            } else {
-                core.translation_key_saved(settings.service.clone())
-                    .await
-                    .unwrap_or(false)
-            };
             let service = settings.service.clone();
+            // The keyring can stay locked, or ask the user first, and the
+            // settings don't wait for that.
+            let shown = weak.clone();
+            let _ = shown.upgrade_in_event_loop(move |app| {
+                if ASKED.get() == asked {
+                    SETTINGS.set(settings);
+                    project_settings(&app);
+                    crate::composer::services_changed();
+                }
+            });
+            let key_saved = if service.is_empty() {
+                Ok(false)
+            } else {
+                core.translation_key_saved(service.clone()).await
+            };
             // The service may take a while to answer, or not do so at all.
             let _ = weak.upgrade_in_event_loop(move |app| {
                 if ASKED.get() != asked {
                     return;
                 }
-                SETTINGS.set(settings);
-                project_settings(&app);
-                app.global::<Translation>().set_key_saved(key_saved);
-                crate::composer::services_changed();
+                let ui = app.global::<Translation>();
+                ui.set_key_unknown(key_saved.is_err());
+                ui.set_key_saved(key_saved.unwrap_or(false));
             });
             let targets = if service.is_empty() {
                 Vec::new()
@@ -923,6 +930,7 @@ pub(super) fn install(
     }));
     attach(&ReaderRef::main(app));
     let ui = app.global::<Translation>();
+    ui.set_key_unknown(true);
     ui.set_google_offered(flectar_mail_core::translate::offered(GOOGLE));
     ui.on_refresh(refresh);
     let weak = app.as_weak();

@@ -570,7 +570,7 @@ pub use crate::event_reminders::{
     ShownReminder,
 };
 pub use crate::graph_send::{SendPermission, SendPermissionRequest};
-pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
+pub use crate::network::{AccountNetwork, NetworkCheck, ProxyPassword};
 pub use crate::open_drafts::DraftHold;
 pub use crate::transfer::{SavedMessages, Transferring};
 

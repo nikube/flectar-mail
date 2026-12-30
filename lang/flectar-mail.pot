@@ -9001,6 +9001,8 @@ msgstr ""
 
 #: ui/components/mail-security-fields.slint
 #: ui/dialogs/settings-dialog.slint
+#: ui/network.slint
+#: ui/translation.slint
 msgid "Leave blank to keep the current one"
 msgstr ""
 

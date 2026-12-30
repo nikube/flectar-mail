@@ -64,6 +64,8 @@ export global Translation {
     in-out property <string> microsoft-region;
     // The chosen service's key is saved.
     in property <bool> key-saved;
+    // The keyring hasn't said whether it is, as while it is locked.
+    in property <bool> key-unknown;
     // "" until saved, "saving", "ready" once the service answered, or
     // "failed" with `settings-failure` and `settings-detail`, as `failure`.
     in property <string> settings-state;
@@ -471,7 +473,8 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { root.open-ai(); }
                 }
             }
-            if root.has-own-settings && Translation.key-saved : HorizontalLayout {
+            // The keyring can answer while a key is being typed.
+            if root.has-own-settings && Translation.key-saved && root.key == "" : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: @tr("A key is saved.");
@@ -485,9 +488,9 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { Translation.remove-key(); }
                 }
             }
-            if root.has-own-settings && !Translation.key-saved : Field {
+            if root.has-own-settings && (!Translation.key-saved || root.key != "") : Field {
                 label: root.needs-key ? @tr("API key") : @tr("API key, if the server asks for one");
-                placeholder: "";
+                placeholder: Translation.key-unknown ? @tr("Leave blank to keep the current one") : "";
                 secret: true;
                 label-color: root.secondary-text;
                 text <=> root.key;
@@ -501,7 +504,7 @@ export component TranslationPage inherits VerticalLayout {
                     primary: true;
                     text: @tr("Save");
                     enabled: Translation.settings-state != "saving"
-                        && (!root.needs-key || Translation.key-saved || root.key != "")
+                        && (!root.needs-key || Translation.key-saved || Translation.key-unknown || root.key != "")
                         && (root.service != 4 || Translation.libretranslate-url != "");
                     clicked => {
                         Translation.save(root.key);

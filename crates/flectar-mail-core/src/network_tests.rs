@@ -58,9 +58,9 @@ async fn manual_proxy_is_saved_with_its_password_and_used() {
     .unwrap();
 
     let saved = core.network_settings().await.unwrap();
-    assert_eq!(saved.proxy.mode, ProxyMode::Manual);
-    assert_eq!(saved.proxy.manual.host, "proxy.example");
-    assert!(saved.password_saved);
+    assert_eq!(saved.mode, ProxyMode::Manual);
+    assert_eq!(saved.manual.host, "proxy.example");
+    assert!(core.network_password_saved().await.unwrap());
     let in_force = ProxyServer {
         kind: ProxyKind::Socks5,
         host: "proxy.example".into(),
@@ -86,7 +86,7 @@ async fn manual_proxy_is_saved_with_its_password_and_used() {
     )
     .await
     .unwrap();
-    assert!(core.network_settings().await.unwrap().password_saved);
+    assert!(core.network_password_saved().await.unwrap());
 
     // A later start loads it before any connection opens.
     reset();
@@ -115,7 +115,7 @@ async fn manual_proxy_is_saved_with_its_password_and_used() {
     )
     .await
     .unwrap();
-    assert!(!core.network_settings().await.unwrap().password_saved);
+    assert!(!core.network_password_saved().await.unwrap());
     reset();
 }
 
@@ -160,7 +160,7 @@ async fn a_manual_proxy_needs_a_server_it_can_use() {
         assert_eq!(error.to_string(), wrong);
     }
     assert_eq!(
-        core.network_settings().await.unwrap().proxy,
+        core.network_settings().await.unwrap(),
         ProxySettings::default()
     );
 
@@ -178,8 +178,64 @@ async fn a_manual_proxy_needs_a_server_it_can_use() {
     )
     .await
     .unwrap();
-    assert_eq!(core.network_settings().await.unwrap().proxy.manual, unused);
+    assert_eq!(core.network_settings().await.unwrap().manual, unused);
     assert_eq!(proxy::app_in_force(), AppProxy::Direct);
+    reset();
+}
+
+/// A keyring that waits for the user, until `prompt` ends, and stays closed.
+struct Closed {
+    prompt: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl credentials::CredentialStore for Closed {
+    fn store(&self, _: i64, _: Slot, _: &str) -> Result<()> {
+        Err(CoreError::CredentialStoreUnavailable("closed".into()))
+    }
+    fn load(&self, _: i64, _: Slot) -> Result<String> {
+        let _ = self.prompt.lock().unwrap().recv();
+        Err(CoreError::CredentialStoreUnavailable("closed".into()))
+    }
+    fn delete(&self, _: i64, _: Slot) -> Result<()> {
+        Err(CoreError::CredentialStoreUnavailable("closed".into()))
+    }
+    fn delete_all(&self, _: i64) -> Result<()> {
+        Err(CoreError::CredentialStoreUnavailable("closed".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_mode_chosen_while_the_keyring_asks_counts_and_keeps_the_proxy() {
+    let _turn = proxy::test_turns::take();
+    let directory = tempfile::tempdir().unwrap();
+    let (asks, prompt) = std::sync::mpsc::channel();
+    let store = Closed {
+        prompt: std::sync::Mutex::new(prompt),
+    };
+    let core =
+        Core::start_mail_ui_with_credentials(Paths::for_tests(directory.path()), Arc::new(store))
+            .await
+            .unwrap();
+    let own = checked_manual(manual(ProxyKind::Socks5, "ana")).unwrap();
+    let typed = ProxySettings {
+        mode: ProxyMode::Manual,
+        manual: own.clone(),
+    };
+    let (saved, ()) = tokio::join!(
+        core.set_network_settings(typed.clone(), ProxyPassword::Keep),
+        async {
+            while core.network_settings().await.unwrap() != typed {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            core.set_proxy_mode(ProxyMode::Direct).await.unwrap();
+            drop(asks);
+        }
+    );
+    saved.unwrap();
+    let kept = core.network_settings().await.unwrap();
+    assert_eq!((kept.mode, kept.manual), (ProxyMode::Direct, own));
+    assert_eq!(proxy::app_in_force(), AppProxy::Direct);
+    assert!(core.network_password_saved().await.is_err());
     reset();
 }
 
@@ -203,7 +259,7 @@ async fn an_account_can_have_its_own_proxy_or_none() {
         Some(AccountOverride::Own(own)) if own.server.credentials.as_ref().is_some_and(|c| c.password == "s3cret")
     ));
     // The app's own password is another.
-    assert!(!core.network_settings().await.unwrap().password_saved);
+    assert!(!core.network_password_saved().await.unwrap());
 
     core.set_account_network(1, AccountProxy::Direct, ProxyPassword::Keep)
         .await
@@ -251,7 +307,8 @@ async fn deleting_all_local_data_goes_back_to_the_default_proxy() {
     assert_eq!(proxy::app_in_force(), AppProxy::System);
     assert_eq!(
         core.network_settings().await.unwrap(),
-        NetworkSettings::default()
+        ProxySettings::default()
     );
+    assert!(!core.network_password_saved().await.unwrap());
     reset();
 }

@@ -19,14 +19,6 @@ use std::time::Duration;
 /// The keyring owner of the app's own secrets.
 const APP: i64 = 0;
 
-/// The app's proxy settings, as Settings shows them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NetworkSettings {
-    pub proxy: ProxySettings,
-    /// A password is saved for the manual proxy.
-    pub password_saved: bool,
-}
-
 /// One account's proxy choice, as its settings show it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountNetwork {
@@ -63,17 +55,17 @@ pub enum ProxyPassword {
 }
 
 impl Core {
-    /// The app's proxy settings.
-    pub async fn network_settings(&self) -> Result<NetworkSettings> {
-        let proxy = self
-            .db
+    /// The app's proxy settings, without asking the keyring.
+    pub async fn network_settings(&self) -> Result<ProxySettings> {
+        self.db
             .read(|conn| Ok(repo::settings::get(conn)?.proxy))
-            .await?;
-        let password_saved = self.saved_proxy_password(APP).await?.is_some();
-        Ok(NetworkSettings {
-            proxy,
-            password_saved,
-        })
+            .await
+    }
+
+    /// Whether a password is saved for the app's manual proxy. Fails while the
+    /// keyring can't be read.
+    pub async fn network_password_saved(&self) -> Result<bool> {
+        Ok(self.saved_proxy_password(APP).await?.is_some())
     }
 
     /// Save how the app's connections reach their servers. Connections of
@@ -102,8 +94,52 @@ impl Core {
                 Ok(())
             })
             .await?;
+        self.use_app_proxy(proxy).await
+    }
+
+    /// Choose how the app's connections reach their servers, and leave the
+    /// manual proxy as it is.
+    pub async fn set_proxy_mode(&self, mode: ProxyMode) -> Result<()> {
+        self.credentials.ask_again();
+        proxy::try_refused_proxies_again();
+        let proxy = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut settings = repo::settings::get(&tx)?;
+                settings.proxy.mode = mode;
+                settings.proxy = checked_settings(settings.proxy)?;
+                repo::settings::set(&tx, &settings)?;
+                tx.commit()?;
+                Ok(settings.proxy)
+            })
+            .await?;
+        self.use_app_proxy(proxy).await
+    }
+
+    /// Forget the password of the app's manual proxy.
+    pub async fn remove_proxy_password(&self) -> Result<()> {
+        self.credentials.ask_again();
+        self.forget_proxy_password(APP).await?;
+        proxy::try_refused_proxies_again();
+        let proxy = self.network_settings().await?;
+        self.use_app_proxy(proxy).await
+    }
+
+    /// Hand the app's proxy settings to the connections, and open those again
+    /// that take another route now.
+    async fn use_app_proxy(&self, mut proxy: ProxySettings) -> Result<()> {
         let before = proxy::generation();
-        self.apply_app_proxy(&proxy).await;
+        loop {
+            self.apply_app_proxy(&proxy).await;
+            // The keyring can wait for the user, who chooses another mode
+            // meanwhile.
+            let stored = self.network_settings().await?;
+            if stored == proxy {
+                break;
+            }
+            proxy = stored;
+        }
         if proxy::generation() != before {
             let following = self
                 .list_account_configs()
