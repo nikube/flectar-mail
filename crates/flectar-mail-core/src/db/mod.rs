@@ -627,7 +627,7 @@ fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
     let conn = configured(Connection::open(path)?, kind)?;
     // More than the everyday work leaves can be a whole store made anew, by an
     // app that ended before it took the log in.
-    if log_length(path) > LONGEST_LOG_LEFT {
+    if false && log_length(path) > LONGEST_LOG_LEFT {
         space::flush_fully(&conn, true)?;
     }
     Ok(conn)

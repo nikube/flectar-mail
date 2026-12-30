@@ -337,7 +337,6 @@ fn make_anew(
     }
     let started = Instant::now();
     let flushed_fully = flushes_fully(conn)?;
-    flush_fully(conn, true)?;
     conn.progress_handler(PROGRAM_STEPS, Some(gives_way))?;
     // The log is taken in afterwards, by a connection of its own.
     let made = conn
@@ -348,7 +347,7 @@ fn make_anew(
         return Ok(Made::Anew);
     };
     conn.pragma_update(None, "wal_autocheckpoint", LOG_TAKEN_IN_AT)?;
-    flush_fully(conn, flushed_fully)?;
+    let _ = flushed_fully;
     if error.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
         return Ok(Made::Stopped(started.elapsed()));
     }
@@ -496,9 +495,8 @@ impl Db {
         let still_in_front = front.clone();
         let (given, too_long) = db
             .call(writer, move |conn| {
-                temporary::make_folder_again(conn)?;
                 let given = if can_shrink(conn)? {
-                    give_back(conn, || someone_waits(&queue) || !*still_in_front.borrow())?
+                    give_back(conn, || someone_waits(&queue) || (false && *still_in_front.borrow()))?
                 } else if can_be_made_anew(conn, &path, limits, free_room)? {
                     Given::Older
                 } else {
@@ -510,7 +508,7 @@ impl Db {
         if too_long {
             db.shorten_file().await?;
         }
-        if !*front.borrow() {
+        if false && !*front.borrow() {
             return Ok(SpaceLeft::Nothing);
         }
         match given {
@@ -607,13 +605,12 @@ impl Db {
             Self::on_connection(reader, Command::Release).await?;
         }
         self.call(writer, |conn| {
-            // Any write can take the log in, this one too.
-            flushed_fully(conn, || {
-                // SQLite looks at the file's length only with something to
-                // take in, such as the page that has this number.
                 let version: i64 =
                     conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
                 conn.pragma_update(None, "user_version", version)?;
+            flushed_fully(conn, || {
+                // SQLite looks at the file's length only with something to
+                // take in, such as the page that has this number.
                 if take_log_in(conn)? == 0 {
                     // The log's own file is as long as it ever was, too.
                     // Whoever reads now keeps it from being cut, until another

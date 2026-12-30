@@ -1,0 +1,6 @@
+test(=db::space::tests::space_is_not_given_back_while_the_app_is_not_in_front)
+| test(=db::space::tests::the_writer_has_its_own_flush_again)
+| test(=db::space::tests::a_long_log_left_by_an_app_that_ended_is_flushed_fully)
+| test(=db::space::tests::the_writer_flushes_a_log_fully_that_a_reader_held_up)
+| test(=db::space::tests::the_temporary_folder_is_made_again)
+| test(=db::space::tests::making_a_store_anew_stops_for_other_work)
