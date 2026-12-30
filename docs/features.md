@@ -612,10 +612,10 @@ every mailbox with its choice. A choice applies to the mailbox in every account
 and in All accounts, and Flectar Mail Sync takes it to your other devices.
 
 Snoozed and Scheduled show only while they hold mail, and the others always,
-until you choose otherwise. Sent and Archive hold mail from an account's first
-days, so they offer no **If not empty**. The Inbox always shows, and so does the
-mailbox you have open, below **More** when it's under it. A mailbox with folders
-in it keeps its row while it's empty.
+until you choose otherwise. Sent holds mail from an account's first days, so it
+offers no **If not empty**. The Inbox always shows, and so does the mailbox you
+have open, below **More** when it's under it. A mailbox with folders in it keeps
+its row while it's empty.
 
 Starred, Sent and labels leave out mail in Trash and Spam, and in the folders
 inside them, such as one that was deleted as a whole. Such a folder still shows
