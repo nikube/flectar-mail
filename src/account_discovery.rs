@@ -510,7 +510,6 @@ pub(super) fn led_elsewhere(app: &AppWindow, jmap: JmapDiscovery) {
     };
     if form_protocol(app) != Some(MailProtocol::Jmap)
         || !takes_suggestion(app, MailProtocol::Jmap)
-        || !jmap.is_for(&email)
     {
         return;
     }
