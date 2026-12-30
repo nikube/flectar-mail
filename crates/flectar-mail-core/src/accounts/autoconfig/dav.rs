@@ -152,7 +152,7 @@ pub(crate) async fn discover_dav_with(
         // A server in the queried domain proves itself with that domain's
         // certificate. One elsewhere could be anyone's, so the person
         // confirms it first (RFC 6764 section 8).
-        let inside = in_domain(&srv.target, &domain);
+        let inside = belongs_to(&srv.target, &domain);
         return Some(DavDiscovery {
             url,
             username: None,
@@ -195,7 +195,7 @@ fn from_config(discovery: &Discovery, address: &str, service: DavService) -> Opt
 }
 
 /// Whether `host` is `domain` or a name under it.
-pub(super) fn in_domain(host: &str, domain: &str) -> bool {
+fn in_domain(host: &str, domain: &str) -> bool {
     host == domain
         || host
             .strip_suffix(domain)
@@ -381,6 +381,22 @@ mod tests {
         // A name that only ends in the domain's letters isn't under it.
         assert!(!in_domain("evilexample.com", "example.com"));
         assert!(in_domain("dav.example.com", "example.com"));
+    }
+
+    #[tokio::test]
+    async fn one_rule_says_which_servers_belong_to_a_domain() {
+        for (address, target, host) in [
+            ("ada@example.com", "dav.example.com", None),
+            ("ada@eu.org", "eu.org", None),
+            ("ada@eu.org", "dav.club.eu.org", Some("club.eu.org")),
+        ] {
+            let service = lookups(None, Some((target, 443)), None, None);
+            let found = discover_dav_with(address, DavService::Calendar, service)
+                .await
+                .unwrap();
+            assert_eq!(found.trusted, host.is_none(), "{target}");
+            assert_eq!(found.host.as_deref(), host);
+        }
     }
 
     #[tokio::test]
