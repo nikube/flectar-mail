@@ -31,6 +31,7 @@ export global Network {
     in-out property <string> user;
     in-out property <string> bypass;
     // The saved settings haven't come in, so there is nothing to save yet.
+    in property <bool> without-five;
     in property <bool> loading;
     // A password is saved for it.
     in property <bool> password-saved;
@@ -182,7 +183,7 @@ component ProxyFields inherits VerticalLayout {
         edited => { root.edited(); }
     }
     // The keyring can answer while a password is being typed.
-    if root.password-saved && root.password == "" : HorizontalLayout {
+    if root.password-saved && (Network.without-five || root.password == "") : HorizontalLayout {
         spacing: 12px;
         Text {
             text: @tr("A password is saved.");
@@ -196,7 +197,7 @@ component ProxyFields inherits VerticalLayout {
             clicked => { root.remove-password(); }
         }
     }
-    if !root.password-saved || root.password != "" : Field {
+    if !root.password-saved || (!Network.without-five && root.password != "") : Field {
         label: @tr("Password");
         placeholder: root.password-unknown ? @tr("Leave blank to keep the current one") : "";
         secret: true;

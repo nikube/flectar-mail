@@ -63,6 +63,8 @@ export global Translation {
     in-out property <string> libretranslate-url;
     in-out property <string> microsoft-region;
     // The chosen service's key is saved.
+    in property <bool> without-five;
+    in property <bool> without-seven;
     in property <bool> key-saved;
     // The keyring hasn't said whether it is, as while it is locked.
     in property <bool> key-unknown;
@@ -474,7 +476,7 @@ export component TranslationPage inherits VerticalLayout {
                 }
             }
             // The keyring can answer while a key is being typed.
-            if root.has-own-settings && Translation.key-saved && root.key == "" : HorizontalLayout {
+            if root.has-own-settings && Translation.key-saved && (Translation.without-five || root.key == "") : HorizontalLayout {
                 spacing: 12px;
                 Text {
                     text: @tr("A key is saved.");
@@ -488,7 +490,7 @@ export component TranslationPage inherits VerticalLayout {
                     clicked => { Translation.remove-key(); }
                 }
             }
-            if root.has-own-settings && (!Translation.key-saved || root.key != "") : Field {
+            if root.has-own-settings && (!Translation.key-saved || (!Translation.without-five && root.key != "")) : Field {
                 label: root.needs-key ? @tr("API key") : @tr("API key, if the server asks for one");
                 placeholder: Translation.key-unknown ? @tr("Leave blank to keep the current one") : "";
                 secret: true;
@@ -504,7 +506,7 @@ export component TranslationPage inherits VerticalLayout {
                     primary: true;
                     text: @tr("Save");
                     enabled: Translation.settings-state != "saving"
-                        && (!root.needs-key || Translation.key-saved || Translation.key-unknown || root.key != "")
+                        && (!root.needs-key || Translation.key-saved || (!Translation.without-seven && Translation.key-unknown) || root.key != "")
                         && (root.service != 4 || Translation.libretranslate-url != "");
                     clicked => {
                         Translation.save(root.key);

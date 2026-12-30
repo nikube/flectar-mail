@@ -49,6 +49,10 @@ fn a_secret_being_typed_stays_when_the_keyring_answers() {
         email: "person@example.com".into(),
         ..Default::default()
     }])));
+    let without = |part: &str| std::env::var("WITHOUT").is_ok_and(|n| n == part);
+    app.global::<Network>().set_without_five(without("5"));
+    app.global::<Translation>().set_without_five(without("5"));
+    app.global::<Translation>().set_without_seven(without("7"));
     app.show().unwrap();
     let draw = || {
         let size = app.window().size();

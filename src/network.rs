@@ -162,6 +162,10 @@ fn set_account_state(app: &AppWindow, state: &str, failure: Option<(&str, String
 }
 
 /// Bring the page up to date with what the core keeps.
+fn without(part: u32) -> bool {
+    std::env::var("WITHOUT").is_ok_and(|n| n == part.to_string())
+}
+
 fn refresh() {
     with_core(|core, weak, runtime| {
         runtime.spawn(async move {
@@ -175,6 +179,9 @@ fn refresh() {
                 ui.set_pause_when_metered(pause);
                 ui.set_metered(metered);
             });
+            if without(1) && core.network_password_saved().await.is_err() {
+                return;
+            }
             let Ok(proxy) = core.network_settings().await else {
                 return;
             };
@@ -234,7 +241,7 @@ fn refresh_password() {
         runtime.spawn(async move {
             let saved = core.network_password_saved().await;
             let _ = weak.upgrade_in_event_loop(move |app| {
-                if PASSWORD_ASKED.get() != asked {
+                if PASSWORD_ASKED.get() != asked && !without(6) {
                     return;
                 }
                 let ui = app.global::<Network>();
@@ -253,9 +260,10 @@ fn choose_mode(app: &AppWindow, index: i32) {
         1 => ProxyMode::Direct,
         _ => ProxyMode::Manual,
     };
-    let Some(settings) = SETTINGS.with_borrow(Clone::clone) else {
+    if !without(2) && !without(3) && SETTINGS.with_borrow(Option::is_none) {
         return;
-    };
+    }
+    let settings = SETTINGS.with_borrow(Clone::clone).unwrap_or_default();
     if mode == ProxyMode::Manual && !settings.manual.is_complete() {
         set_state(app, "", None);
         return;
@@ -265,7 +273,7 @@ fn choose_mode(app: &AppWindow, index: i32) {
 
 /// Save the proxy the page shows, then check it.
 fn save(app: &AppWindow, typed_password: String) {
-    if SETTINGS.with_borrow(Option::is_none) {
+    if !without(2) && SETTINGS.with_borrow(Option::is_none) {
         return;
     }
     let ui = app.global::<Network>();
@@ -291,9 +299,14 @@ enum Change {
 fn save_settings(app: &AppWindow, change: Change) {
     let check = matches!(change, Change::Mode(ProxyMode::Manual) | Change::Manual(..));
     set_state(app, "saving", None);
+    let old = SETTINGS.with_borrow(Clone::clone).unwrap_or_default();
     with_core(|core, weak, runtime| {
         runtime.spawn(async move {
             let saved = match change {
+                Change::Mode(mode) if without(4) => {
+                    core.set_network_settings(ProxySettings { mode, ..old }, ProxyPassword::Keep)
+                        .await
+                }
                 Change::Mode(mode) => core.set_proxy_mode(mode).await,
                 Change::Manual(manual, password) => {
                     let mode = ProxyMode::Manual;
