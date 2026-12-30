@@ -1686,6 +1686,41 @@ mod tests {
         assert!(get(&conn, 1).unwrap().unwrap().jmap_id.is_none());
     }
 
+    /// Each kind of account separates the names in a path its own way, and a
+    /// name can hold what another kind separates them with.
+    #[test]
+    fn a_path_has_the_names_of_its_folders() {
+        for (protocol, delimiter, path, expected) in [
+            ("imap", ".", "Projects.Clients", "Projects|Clients"),
+            ("imap", ".", "Projects.In/Out", "Projects|In/Out"),
+            ("imap", "/", "Projects/v1.2", "Projects|v1.2"),
+            ("imap", ".", "INBOX.Projects", "INBOX|Projects"),
+            ("imap", ".", "Projects.Entw&APw-rfe", "Projects|Entwürfe"),
+            // The server says that its folders hold no others.
+            ("imap", "", "Projects.Clients", "Projects.Clients"),
+            ("gmail", "/", "Projects/Clients", "Projects|Clients"),
+            ("jmap", "", "Projects / In/Out", "Projects|In/Out"),
+            ("exchange", " / ", "Projects / In/Out", "Projects|In/Out"),
+            ("graph", " / ", "Projects / In/Out", "Projects|In/Out"),
+            ("local", "/", "Projects/Clients", "Projects|Clients"),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            conn.execute("UPDATE accounts SET mail_protocol = ?1", [protocol])
+                .unwrap();
+            let id = if protocol == "jmap" {
+                upsert_jmap(&conn, 1, "m1", path, None)
+            } else {
+                let delimiter = Some(delimiter).filter(|delimiter| !delimiter.is_empty());
+                upsert(&conn, 1, path, delimiter, None)
+            }
+            .unwrap();
+            let listed = list_info(&conn, Some(1)).unwrap();
+            let folder = listed.iter().find(|folder| folder.id == id).unwrap();
+            assert_eq!(folder.names().join("|"), expected, "{protocol} {path}");
+        }
+    }
+
     #[test]
     fn hierarchy_containers_are_listed_but_not_role_destinations() {
         let conn = testutil::conn();
