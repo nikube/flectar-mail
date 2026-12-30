@@ -132,8 +132,14 @@ pub fn upsert_discovered(
     Ok(id)
 }
 
+/// SQL for the roles of the folders that stand for Gmail's categories.
+pub(super) const GMAIL_CATEGORIES: &str =
+    "('gmail_social', 'gmail_promotions', 'gmail_updates', 'gmail_forums')";
+
+/// The folders that can be shown, chosen or synced. Those of Gmail's
+/// categories are none of them: only the categories' own lists use them.
 pub fn list(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folder>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT f.id AS id, f.account_id AS account_id, f.parent_id AS parent_id,
                 f.path AS path,
                 f.delimiter AS delimiter, f.role AS role, f.uidvalidity AS uidvalidity,
@@ -150,8 +156,9 @@ pub fn list(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folder>> {
          WHERE (?1 IS NULL OR f.account_id = ?1) AND f.missing_on_server = 0
            AND ((a.mail_protocol = 'jmap' AND f.jmap_id IS NOT NULL)
              OR (a.mail_protocol <> 'jmap' AND f.jmap_id IS NULL))
-         ORDER BY f.id",
-    )?;
+           AND COALESCE(f.role, '') NOT IN {GMAIL_CATEGORIES}
+         ORDER BY f.id"
+    ))?;
     Ok(stmt
         .query_map(params![account_id], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?)

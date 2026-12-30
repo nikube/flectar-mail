@@ -4,9 +4,11 @@
 use super::folders::{id_list, with_ids};
 use super::threads::{SCHEDULED_SEND, in_any, in_drafts, not_in_trash_or_spam, outside};
 use crate::error::Result;
-use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
-use rusqlite::Connection;
+use crate::models::{
+    GmailCategory, MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles,
+};
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Every unread conversation's messages, one conversation after another
@@ -18,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// [`starred_conversations_sql`].
 const CONVERSATION_ROWS_SQL: &str = "
     SELECT t.id, t.account_id, t.routed_tab, s.thread_id IS NOT NULL,
-           m.folder_id, mf.folder_id
+           m.folder_id, mf.folder_id, m.id
     FROM threads t
     LEFT JOIN snoozes s ON s.thread_id = t.id
     CROSS JOIN messages m ON m.thread_id = t.id
@@ -196,7 +198,24 @@ struct Item {
     starred: bool,
     folders: Vec<i64>,
     thread_id: i64,
+    /// The message whose rows are being read, with what they said so far.
+    message: Filed,
+    /// The categories of Gmail that list the item.
+    categories: Categories,
 }
+
+/// Where a message is: in the Inbox, and in which of Gmail's categories.
+#[derive(Default)]
+struct Filed {
+    id: i64,
+    in_inbox: bool,
+    categories: Categories,
+}
+
+/// Some of Gmail's categories, by their places in [`GmailCategory::ALL`].
+type Categories = [bool; GmailCategory::ALL.len()];
+
+const PRIMARY: usize = GmailCategory::Primary as usize;
 
 impl Item {
     fn start(&mut self, id: i64, account_id: i64, tab: Tab) {
@@ -204,7 +223,140 @@ impl Item {
         self.account_id = account_id;
         self.tab = tab;
         self.folders.clear();
+        self.message = Filed::default();
+        self.categories = Categories::default();
     }
+
+    /// Notes that message `id` of the item is in `folder`.
+    fn file(&mut self, gmail: &GmailFolders, id: i64, folder: i64) {
+        // Without any, as in all other accounts, there is nothing to tell apart.
+        if gmail.categories.is_empty() {
+            self.folders.push(folder);
+            return;
+        }
+        if id != self.message.id {
+            self.end_message();
+            self.message.id = id;
+        }
+        if let Some(category) = gmail.categories.get(&folder) {
+            self.message.categories[*category] = true;
+        } else {
+            self.folders.push(folder);
+            self.message.in_inbox |= gmail.inboxes.contains(&folder);
+        }
+    }
+
+    /// All rows of a message are read. Only its mail in the Inbox is listed in
+    /// a category, as in `threads::list`.
+    fn end_message(&mut self) {
+        let message = std::mem::take(&mut self.message);
+        if !message.in_inbox {
+            return;
+        }
+        if message.categories == Categories::default() {
+            self.categories[PRIMARY] = true;
+        }
+        for (listed, category) in self.categories.iter_mut().zip(message.categories) {
+            *listed |= category;
+        }
+    }
+}
+
+/// The folders that tell which mail of the Inbox is in Gmail's categories.
+#[derive(Default)]
+struct GmailFolders {
+    /// The category each stands for, by its place in [`GmailCategory::ALL`].
+    categories: HashMap<i64, usize>,
+    /// The Inbox of each account that has any.
+    inboxes: HashSet<i64>,
+    /// Their accounts, whose Inbox has mail in a category besides Primary.
+    accounts: HashSet<i64>,
+}
+
+/// An Inbox with up to this many messages is looked through for one in a
+/// category. Mail of a category is looked through for one in a larger Inbox.
+/// Most are found at once, but somebody can keep all mail of a category
+/// archived, or an Inbox without any.
+const SMALL_INBOX: i64 = 1_000;
+
+impl GmailFolders {
+    fn load(conn: &Connection) -> Result<Self> {
+        let mut found = Self::default();
+        let mut accounts = HashMap::<i64, Vec<i64>>::new();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id, account_id, role FROM folders WHERE role IN {}",
+            super::folders::GMAIL_CATEGORIES
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let role = row.get_ref(2)?.as_str()?;
+            let category = GmailCategory::ALL
+                .iter()
+                .position(|category| category.role() == Some(role));
+            if let Some(category) = category {
+                let id = row.get(0)?;
+                found.categories.insert(id, category);
+                accounts.entry(row.get(1)?).or_default().push(id);
+            }
+        }
+        for (account, categories) in accounts {
+            let inbox = conn
+                .prepare_cached(
+                    "SELECT id FROM folders WHERE account_id = ?1 AND role = 'inbox' LIMIT 1",
+                )?
+                .query_row([account], |row| row.get::<_, i64>(0))
+                .optional()?;
+            let Some(inbox) = inbox else { continue };
+            found.inboxes.insert(inbox);
+            if any_in_inbox(conn, inbox, &categories)? {
+                found.accounts.insert(account);
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Whether mail that the Inbox `inbox` lists is in one of the folders
+/// `categories`.
+fn any_in_inbox(conn: &Connection, inbox: i64, categories: &[i64]) -> Result<bool> {
+    const LISTED: &str = "m.thread_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM snoozes s WHERE s.thread_id = m.thread_id)";
+    let of_inbox = "SELECT id FROM messages WHERE folder_id = ?1
+         UNION ALL SELECT message_id FROM message_folders WHERE folder_id = ?1";
+    let size: i64 = conn
+        .prepare_cached(&format!(
+            "SELECT COUNT(*) FROM ({of_inbox} LIMIT {})",
+            SMALL_INBOX + 1
+        ))?
+        .query_row([inbox], |row| row.get(0))?;
+    if size <= SMALL_INBOX {
+        return Ok(conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (SELECT 1 FROM ({of_inbox}) i
+                     CROSS JOIN message_folders c ON c.message_id = i.id
+                     CROSS JOIN messages m ON m.id = i.id
+                     WHERE +c.folder_id IN (SELECT value FROM json_each(?2)) AND {LISTED})"
+            ))?
+            .query_row(
+                rusqlite::params![inbox, serde_json::to_string(categories)?],
+                |row| row.get(0),
+            )?);
+    }
+    // The newest is the likeliest to be in the Inbox still.
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT 1 FROM message_folders c CROSS JOIN messages m ON m.id = c.message_id
+         WHERE c.folder_id = ?2 AND {LISTED}
+           AND (m.folder_id = ?1
+                OR EXISTS (SELECT 1 FROM message_folders i
+                           WHERE i.message_id = m.id AND i.folder_id = ?1))
+         ORDER BY c.message_id DESC LIMIT 1"
+    ))?;
+    for category in categories {
+        if stmt.exists([inbox, *category])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The badges of every account, filled in one item at a time.
@@ -216,6 +368,7 @@ struct Tally<'db> {
     /// The account of the previous item, since items come account by account.
     last_account: Option<(i64, usize)>,
     roles: HashMap<i64, Mailbox>,
+    gmail: GmailFolders,
     /// Those of them with a role of their own, unlike an Archive's folders by
     /// date, which also count by themselves.
     standard: HashSet<i64>,
@@ -238,7 +391,7 @@ struct Tally<'db> {
 
 impl<'db> Tally<'db> {
     fn new(conn: &'db Connection, messages: bool) -> Result<Self> {
-        let counts = conn
+        let mut counts = conn
             .prepare("SELECT id FROM accounts ORDER BY sort_order, id")?
             .query_map([], |row| {
                 Ok(MailboxBadgeCounts {
@@ -290,8 +443,14 @@ impl<'db> Tally<'db> {
             .into_iter()
             .filter(|id| !roles.contains_key(id))
             .collect();
+        let gmail = GmailFolders::load(conn)?;
+        for counts in &mut counts {
+            let categories = gmail.accounts.contains(&counts.account_id);
+            counts.gmail_categories = categories.then(Default::default);
+        }
         Ok(Self {
             messages,
+            gmail,
             folders: vec![HashMap::new(); counts.len()],
             labels: vec![HashMap::new(); counts.len()],
             counts,
@@ -318,6 +477,7 @@ impl<'db> Tally<'db> {
                 index
             }
         };
+        item.end_message();
         item.folders.sort_unstable();
         item.folders.dedup();
         let (mut inbox, mut sent, mut archive, mut spam, mut trash) =
@@ -397,6 +557,11 @@ impl<'db> Tally<'db> {
             return Ok(());
         }
         counts.inbox += 1;
+        if let Some(categories) = &mut counts.gmail_categories {
+            for (unread, listed) in categories.iter_mut().zip(item.categories) {
+                *unread += i64::from(listed);
+            }
+        }
         match item.tab {
             Tab::Unrouted => self.unrouted.push((item.thread_id, index)),
             Tab::Important => counts.important += 1,
@@ -497,8 +662,11 @@ fn tally_conversations(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
             item.thread_id = id;
             started = true;
         }
-        item.folders.extend(row.get::<_, Option<i64>>(4)?);
-        item.folders.extend(row.get::<_, Option<i64>>(5)?);
+        for column in [4, 5] {
+            if let Some(folder) = row.get(column)? {
+                item.file(&tally.gmail, row.get(6)?, folder);
+            }
+        }
     }
     if started {
         tally.add(&mut item)?;
@@ -523,8 +691,11 @@ fn tally_messages(conn: &Connection, tally: &mut Tally<'_>) -> Result<()> {
             item.thread_id = row.get(7)?;
             started = true;
         }
-        item.folders.extend(row.get::<_, Option<i64>>(5)?);
-        item.folders.extend(row.get::<_, Option<i64>>(6)?);
+        for column in [5, 6] {
+            if let Some(folder) = row.get(column)? {
+                item.file(&tally.gmail, id, folder);
+            }
+        }
     }
     if started {
         tally.add(&mut item)?;
@@ -1438,6 +1609,129 @@ pub(super) mod tests {
             ] {
                 assert!(count > 0, "{grouping:?}: no unread {case} mail to compare");
             }
+        }
+    }
+
+    /// Puts Gmail's categories on the mail of account 2 of [`varied_mailbox`],
+    /// archived and deleted mail as well, some in two and some in none.
+    pub(in crate::db::repo) fn add_gmail_categories(conn: &Connection) {
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES
+             (18,2,'[Gmail]/CATEGORY_SOCIAL','gmail_social'),
+             (19,2,'[Gmail]/CATEGORY_PROMOTIONS','gmail_promotions'),
+             (20,2,'[Gmail]/CATEGORY_UPDATES','gmail_updates'),
+             (21,2,'[Gmail]/CATEGORY_FORUMS','gmail_forums');
+             INSERT INTO message_folders (message_id, folder_id)
+             SELECT id, 18 + id % 6 FROM messages WHERE account_id = 2 AND id % 6 < 4;
+             INSERT INTO message_folders (message_id, folder_id)
+             SELECT id, 19 FROM messages WHERE account_id = 2 AND id % 12 = 0;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn gmails_categories_count_the_unread_rows_their_lists_show() {
+        use crate::db::repo::threads::{self, ListArgs, TabFilter};
+        use crate::models::View;
+
+        let conn = varied_mailbox();
+        let groupings = [MailGrouping::Conversations, MailGrouping::Messages];
+        let before = groupings.map(|grouping| mailbox_badge_counts(&conn, grouping).unwrap());
+        assert!(
+            before
+                .iter()
+                .flatten()
+                .all(|it| it.gmail_categories.is_none())
+        );
+        add_gmail_categories(&conn);
+        for (grouping, before) in groupings.into_iter().zip(before) {
+            let unread = |category| {
+                let args = ListArgs {
+                    view: View::Inbox,
+                    tab: Some(TabFilter::Gmail(category)),
+                    account_id: Some(2),
+                    account_ids: None,
+                    folder_id: None,
+                    cursor: None,
+                    limit: 10_000,
+                    order: crate::models::ListOrder::NewestFirst,
+                };
+                let rows = if grouping == MailGrouping::Messages {
+                    let page = threads::list_messages(&conn, &args, None).unwrap();
+                    let unread = page.messages.iter().filter(|m| !m.is_read && !m.is_draft);
+                    unread.count()
+                } else {
+                    let page = threads::list(&conn, &args).unwrap();
+                    page.threads.iter().filter(|t| t.unread_count > 0).count()
+                };
+                rows as i64
+            };
+            let mut badges = mailbox_badge_counts(&conn, grouping).unwrap();
+            let listed = GmailCategory::ALL.map(unread);
+            assert_eq!(badges[1].gmail_categories, Some(listed), "{grouping:?}");
+            assert!(listed.iter().all(|unread| *unread > 0), "{listed:?}");
+            // No other badge knows of them.
+            badges[1].gmail_categories = None;
+            assert_eq!(badges, before, "{grouping:?}");
+        }
+    }
+
+    /// An Inbox shows its categories while it has mail in one, however large it
+    /// is and however much of a category is archived.
+    #[test]
+    fn an_inbox_has_categories_while_it_lists_mail_in_one() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (2,1,'[Gmail]/All Mail','all'), (3,1,'[Gmail]/CATEGORY_SOCIAL','gmail_social');",
+        )
+        .unwrap();
+        let has = || {
+            let badges = mailbox_badge_counts(&conn, MailGrouping::Conversations).unwrap();
+            badges[0].gmail_categories.is_some()
+        };
+        let add = |ids: std::ops::RangeInclusive<i64>, folders: &str| {
+            conn.execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT {first} UNION ALL
+                                         SELECT i + 1 FROM n WHERE i < {last})
+                 INSERT INTO threads (id, account_id) SELECT i, 1 FROM n;
+                 INSERT INTO messages (id, thread_id, account_id, folder_id, date)
+                 SELECT id, id, 1, 2, id FROM threads WHERE id BETWEEN {first} AND {last};
+                 INSERT INTO message_folders (message_id, folder_id)
+                 SELECT m.id, f.id FROM messages m JOIN folders f ON f.id IN ({folders})
+                 WHERE m.id BETWEEN {first} AND {last};",
+                first = ids.start(),
+                last = ids.end(),
+            ))
+            .unwrap();
+        };
+        assert!(!has());
+        // Archived mail is in no category's list.
+        add(1..=5, "2, 3");
+        add(6..=10, "1, 2");
+        assert!(!has());
+        for size in [0, SMALL_INBOX] {
+            if size > 0 {
+                add(100..=100 + size, "1, 2");
+            }
+            conn.execute("INSERT INTO message_folders VALUES (6, 3, NULL)", [])
+                .unwrap();
+            assert!(has(), "with {size} more");
+            conn.execute(
+                "INSERT INTO snoozes (thread_id, account_id, wake_at) VALUES (6, 1, 9999)",
+                [],
+            )
+            .unwrap();
+            assert!(!has(), "with {size} more");
+            conn.execute("DELETE FROM snoozes", []).unwrap();
+            conn.execute(
+                "DELETE FROM message_folders WHERE message_id = 6 AND folder_id = 3",
+                [],
+            )
+            .unwrap();
+            assert!(!has(), "with {size} more");
         }
     }
 

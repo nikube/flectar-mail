@@ -612,6 +612,8 @@ pub enum TabFilter {
     Other,
     AutoLabel(i64),
     ManualLabel(i64),
+    /// One of Gmail's categories, for a list of the Inbox.
+    Gmail(GmailCategory),
 }
 
 pub struct ListArgs {
@@ -800,6 +802,17 @@ pub(super) fn in_any(folders: &str) -> String {
     in_folders(&format!("IN ({folders})"))
 }
 
+/// Message `m` is in one of the Gmail categories whose folders have the
+/// `roles`, a list in SQL. It says nothing of the Inbox: archived mail keeps its
+/// category.
+fn in_gmail_category(roles: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM message_folders mf
+                 WHERE mf.message_id = m.id
+                   AND +mf.folder_id IN (SELECT f.id FROM folders f WHERE f.role IN {roles}))"
+    )
+}
+
 /// Message `m` is listed under the label with the id `label`. Its folders are
 /// looked up only once it has the label: a list passes much mail without it.
 fn with_label(label: &str) -> String {
@@ -955,6 +968,27 @@ fn build_filter(
         Some(TabFilter::ManualLabel(id)) => {
             bind.push(Box::new(*id));
             where_clauses.push(listed(with_label(&format!("?{}", bind.len()))));
+        }
+        Some(TabFilter::Gmail(category)) => {
+            let inbox = in_any("SELECT f.id FROM folders f WHERE f.role = 'inbox'");
+            where_clauses.push(match category.role() {
+                Some(role) => listed(format!(
+                    "{} AND {inbox}",
+                    in_gmail_category(&format!("('{role}')"))
+                )),
+                // What isn't in another category. A conversation with mail
+                // both in one and in none is in both.
+                None => {
+                    let categorized = in_gmail_category(super::folders::GMAIL_CATEGORIES);
+                    let elsewhere = listed(format!("{categorized} AND {inbox}"));
+                    if messages {
+                        format!("NOT ({elsewhere})")
+                    } else {
+                        let here = listed(format!("NOT {categorized} AND {inbox}"));
+                        format!("(NOT {elsewhere} OR {here})")
+                    }
+                }
+            });
         }
         None => {}
     }
@@ -1180,6 +1214,7 @@ impl HeldBy {
         let tab = match args.tab {
             Some(TabFilter::ManualLabel(id)) => Some(Self::ManualLabel(id)),
             Some(TabFilter::AutoLabel(id)) => Some(Self::AutoLabel(id)),
+            Some(TabFilter::Gmail(category)) => category.role().map(Self::Role),
             Some(TabFilter::Important | TabFilter::Other) | None => None,
         };
         let view = match args.view {
@@ -3041,6 +3076,124 @@ mod tests {
             rusqlite::params![first, count, accounts],
         )
         .unwrap();
+    }
+
+    /// The lists of Gmail's categories, as conversations and as messages. Each
+    /// message is in the Inbox but for one, and in the categories named.
+    #[test]
+    fn gmails_categories_list_the_mail_of_the_inbox_that_has_them() {
+        use GmailCategory::*;
+
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (2,1,'[Gmail]/All Mail','all'), (3,1,'[Gmail]/CATEGORY_SOCIAL','gmail_social'),
+             (4,1,'[Gmail]/CATEGORY_FORUMS','gmail_forums');
+             INSERT INTO threads (id, account_id, last_message_at) VALUES
+             (1,1,1), (2,1,2), (3,1,4), (4,1,6), (5,1,7), (6,1,8);
+             INSERT INTO messages (id, thread_id, account_id, folder_id, message_id, date) VALUES
+             (1,1,1,1,'none',1), (2,2,1,1,'social',2), (3,3,1,1,'social too',3),
+             (4,3,1,1,'forums',4), (5,4,1,1,'none too',5), (6,4,1,1,'social again',6),
+             (7,5,1,2,'archived',7), (8,6,1,1,'snoozed',8);
+             INSERT INTO message_folders (message_id, folder_id) VALUES
+             (1,1), (2,1), (2,3), (3,1), (3,3), (4,1), (4,4), (5,1), (6,1), (6,3), (7,3),
+             (8,1), (8,3);
+             INSERT INTO snoozes (thread_id, account_id, wake_at) VALUES (6,1,9999);",
+        )
+        .unwrap();
+        let lists = || {
+            GmailCategory::ALL.map(|category| {
+                let args = ListArgs {
+                    tab: Some(TabFilter::Gmail(category)),
+                    account_id: Some(1),
+                    ..scope(View::Inbox)
+                };
+                let threads = list(&conn, &args).unwrap().threads;
+                let messages = list_messages(&conn, &args, None).unwrap().messages;
+                assert_eq!(count(&conn, &args).unwrap(), threads.len());
+                (
+                    category,
+                    threads.iter().map(|row| row.id).collect::<Vec<_>>(),
+                    messages.iter().map(|row| row.id).collect::<Vec<_>>(),
+                )
+            })
+        };
+        assert_eq!(
+            lists(),
+            [
+                (Primary, vec![4, 1], vec![5, 1]),
+                (Social, vec![4, 3, 2], vec![6, 3, 2]),
+                (Promotions, vec![], vec![]),
+                (Updates, vec![], vec![]),
+                (Forums, vec![3], vec![4]),
+            ]
+        );
+        // Archived mail that nobody replied to in time is back in the Inbox,
+        // so it has to be in one of the lists.
+        conn.execute_batch(
+            "INSERT INTO reply_reminders
+               (sync_id, account_id, message_id, thread_id, remind_at, due_at)
+             VALUES ('0123456789abcdef0123456789abcdef', 1, 'archived', 5, 1, 1)",
+        )
+        .unwrap();
+        assert_eq!(lists()[0], (Primary, vec![5, 4, 1], vec![7, 5, 1]));
+        assert_eq!(lists()[1].1, [4, 3, 2]);
+    }
+
+    /// A category with little mail is read from that mail, not along all mail
+    /// there is, and one with much along the timeline.
+    #[test]
+    fn a_page_of_a_gmail_category_reads_little_of_the_other_mail() {
+        const MAIL: i64 = 100_000;
+
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        conn.execute_batch(
+            "UPDATE accounts SET provider = 'gmail', mail_protocol = 'gmail';
+             INSERT INTO folders (id, account_id, path, role) VALUES
+             (2,1,'[Gmail]/All Mail','all'), (3,1,'[Gmail]/CATEGORY_SOCIAL','gmail_social'),
+             (4,1,'[Gmail]/CATEGORY_PROMOTIONS','gmail_promotions'),
+             (5,1,'[Gmail]/CATEGORY_UPDATES','gmail_updates'),
+             (6,1,'[Gmail]/CATEGORY_FORUMS','gmail_forums');",
+        )
+        .unwrap();
+        seed_inbox_mail(&conn, 1, MAIL, 1);
+        // Two of three in Promotions, a hundred old ones in Forums, the rest
+        // in Primary.
+        conn.execute_batch(
+            "INSERT INTO message_folders (message_id, folder_id)
+             SELECT m.id, f.id FROM messages m JOIN folders f
+             WHERE f.id IN (1, 2) OR f.id = 4 AND m.id % 3 > 0 OR f.id = 6 AND m.id <= 100;",
+        )
+        .unwrap();
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            for (category, shown, from_its_mail) in [
+                (GmailCategory::Primary, 51, false),
+                (GmailCategory::Promotions, 51, false),
+                (GmailCategory::Social, 0, true),
+                (GmailCategory::Forums, 51, true),
+            ] {
+                let args = ListArgs {
+                    tab: Some(TabFilter::Gmail(category)),
+                    account_id: Some(1),
+                    limit: 50,
+                    ..scope(View::Inbox)
+                };
+                let (from, ids) = find_page(&conn, &args, None, grouping).unwrap();
+                let what = format!("{grouping:?}, {category:?}: {from:?}");
+                assert_eq!(ids.len(), shown, "{what}");
+                assert_eq!(matches!(from, PageFrom::HeldBy(_)), from_its_mail, "{what}");
+                let sql = match grouping {
+                    MailGrouping::Conversations => conversations_sql(&args, from),
+                    MailGrouping::Messages => messages_sql(&args, None, from),
+                };
+                let (listed, steps) = listed_in_steps(&conn, sql);
+                assert_eq!(listed, ids, "{what}");
+                assert!(steps < 60_000, "{steps} steps, {what}");
+            }
+        }
     }
 
     /// To the timeline's end.

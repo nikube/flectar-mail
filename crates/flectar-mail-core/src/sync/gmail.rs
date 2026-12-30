@@ -20,7 +20,7 @@ use crate::error::{CHANGED_ELSEWHERE, CoreError, LimitKind, Result};
 use crate::events::{CoreEvent, SyncProgress};
 use crate::http_body;
 use crate::models::{
-    AccountConfig, AccountSettings, Address, AuthKind, AutoReply, DownloadPolicy,
+    AccountConfig, AccountSettings, Address, AuthKind, AutoReply, DownloadPolicy, GmailCategory,
     LabelListVisibility, MailHistory, Provider, ServerSearchCursor, now_ms, roles,
 };
 use crate::waiting::large_step;
@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod categories;
 mod changes;
 mod filing;
 mod history;
@@ -1650,7 +1651,7 @@ fn system_role(label_id: &str) -> Option<&'static str> {
         "DRAFT" => Some(roles::DRAFTS),
         "TRASH" => Some(roles::TRASH),
         "SPAM" => Some(roles::SPAM),
-        _ => None,
+        _ => GmailCategory::of_label(label_id)?.role(),
     }
 }
 
@@ -1701,8 +1702,13 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
                         )
                         .optional()?
                         .flatten();
+                    let hidden;
                     let folder_name = if label.kind == "user" {
                         label.name.as_str()
+                    } else if GmailCategory::of_label(&label.id).is_some() {
+                        // Where no label of the user's can be.
+                        hidden = format!("[Gmail]/{}", label.id);
+                        hidden.as_str()
                     } else {
                         label.id.as_str()
                     };
@@ -1816,6 +1822,8 @@ async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -
                          name = CASE WHEN ?10 THEN gmail_labels.name ELSE excluded.name END,
                          kind = excluded.kind,
                          folder_id = excluded.folder_id,
+                         mail_listed = gmail_labels.mail_listed
+                                       AND gmail_labels.folder_id IS excluded.folder_id,
                          local_label_id = excluded.local_label_id,
                          background_color = CASE WHEN ?10 THEN gmail_labels.background_color
                                                  ELSE excluded.background_color END,
@@ -6443,6 +6451,9 @@ async fn run_actor(
             // The count only explains the Inbox's end, so it never fails a sync.
             if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
+            }
+            if reached == Reached::End {
+                categories::list_once(&ctx, account_id, &api, GMAIL_API, &mut wakes.send).await?;
             }
             Ok::<_, CoreError>((actions_remaining, reached))
         })

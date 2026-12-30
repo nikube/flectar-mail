@@ -646,6 +646,38 @@ mod tests {
         assert!(folders().is_empty());
     }
 
+    /// The folders of Gmail's categories can't be shown to agents, so mail in
+    /// one is as open to them as without it.
+    #[test]
+    fn gmails_categories_hide_no_mail_from_agents() {
+        let conn = testutil::conn();
+        let [inbox, ..] = seed_gmail(&conn);
+        let readable = |folders: &[i64]| {
+            let mut bind = Vec::new();
+            let clause = repo::search::agent_readable_clause(folders, &mut bind);
+            let sql = format!(
+                "SELECT EXISTS (SELECT 1 FROM messages m WHERE m.id = {inbox} AND {clause})"
+            );
+            conn.query_row(&sql, rusqlite::params_from_iter(bind.iter()), |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+        };
+        let folders = repo::messages::agent_folder_ids(&conn, inbox).unwrap();
+        assert!(readable(&folders));
+        conn.execute_batch(&format!(
+            "INSERT INTO folders (id, account_id, path, role)
+             VALUES (90, 1, '[Gmail]/CATEGORY_SOCIAL', 'gmail_social');
+             INSERT INTO message_folders (message_id, folder_id) VALUES ({inbox}, 90);"
+        ))
+        .unwrap();
+        assert_eq!(
+            repo::messages::agent_folder_ids(&conn, inbox).unwrap(),
+            folders
+        );
+        assert!(readable(&folders));
+    }
+
     /// A Gmail account as sync stores it: Inbox, the synthetic Archive and
     /// All Mail, Spam, Trash and a user label, with every message in All Mail.
     /// Returns the ids of a message in the Inbox, one in Spam, one in the Inbox

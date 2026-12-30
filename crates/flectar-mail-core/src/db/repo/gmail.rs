@@ -400,6 +400,46 @@ pub fn set_message_labels(
     Ok(changed > 0)
 }
 
+/// The categories of the account whose mail is still to be listed, each as its
+/// label on Gmail and its folder here.
+pub fn categories_to_list(conn: &Connection, account_id: i64) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT l.provider_id, f.id FROM gmail_labels l JOIN folders f ON f.id = l.folder_id
+         WHERE l.account_id = ?1 AND l.mail_listed = 0 AND f.role IN {}
+         ORDER BY l.provider_id",
+        super::folders::GMAIL_CATEGORIES
+    ))?;
+    let rows = stmt.query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Files the mail with the `ids` on Gmail that is here in the category's folder
+/// too. Returns whether any wasn't there.
+pub fn file_in_category(
+    conn: &Connection,
+    account_id: i64,
+    folder_id: i64,
+    ids: &[String],
+) -> Result<bool> {
+    let filed = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO message_folders (message_id, folder_id)
+             SELECT m.id, ?2 FROM json_each(?3) listed
+             CROSS JOIN messages m ON m.account_id = ?1 AND m.gm_msgid = listed.value",
+        )?
+        .execute(params![account_id, folder_id, serde_json::to_string(ids)?])?;
+    Ok(filed > 0)
+}
+
+/// All mail of the category whose label is `label` on Gmail is filed.
+pub fn category_listed(conn: &Connection, account_id: i64, label: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE gmail_labels SET mail_listed = 1 WHERE account_id = ?1 AND provider_id = ?2",
+        params![account_id, label],
+    )?;
+    Ok(())
+}
+
 /// The ids on Gmail of the labels that `message_id` has here, by the folders
 /// it is in and the labels it is under.
 pub fn labels_of_message(

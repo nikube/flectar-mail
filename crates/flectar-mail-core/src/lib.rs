@@ -6900,8 +6900,8 @@ impl Core {
 
     /// The inbox tab or label a list is narrowed to. A category label filters
     /// to its single resolved tab; a manual label is a cross-cutting filter.
-    /// Split conventions: -1 = Important, -2 = Other, positive ids = custom
-    /// split tabs.
+    /// Split conventions: -1 = Important, -2 = Other, and Gmail's categories
+    /// as [`GmailCategory::split_id`] gives them.
     async fn tab_filter(
         &self,
         split_id: Option<i64>,
@@ -6923,7 +6923,8 @@ impl Core {
             match split_id {
                 Some(-1) => Some(TabFilter::Important),
                 Some(-2) => Some(TabFilter::Other),
-                _ => None,
+                Some(id) => GmailCategory::from_split_id(id).map(TabFilter::Gmail),
+                None => None,
             }
         })
     }
@@ -6967,7 +6968,8 @@ impl Core {
             match split_id {
                 Some(-1) => Some(TabFilter::Important),
                 Some(-2) => Some(TabFilter::Other),
-                _ => None,
+                Some(id) => GmailCategory::from_split_id(id).map(TabFilter::Gmail),
+                None => None,
             }
         };
         self.db

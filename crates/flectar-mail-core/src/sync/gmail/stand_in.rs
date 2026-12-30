@@ -47,6 +47,8 @@ pub(super) struct Gmail {
     pub(super) listed: Listed,
     /// How many records a page of the history holds, when not all.
     pub(super) history_page: Option<usize>,
+    /// How many messages a page of a listing holds, when not all.
+    pub(super) list_page: Option<usize>,
 }
 
 impl Gmail {
@@ -194,6 +196,7 @@ impl Gmail {
             ("GET", ["drafts"]) => return (200, json!({})),
             ("GET", ["profile"]) => return (200, json!({"historyId": self.history_id()})),
             ("GET", ["history"]) => return (200, self.history_from(query)),
+            ("GET", ["messages"]) => return (200, self.list(query)),
             ("GET", ["threads", conversation]) => {
                 self.calls.push(format!("read conversation {conversation}"));
                 let messages = self.messages_of(conversation);
@@ -277,6 +280,35 @@ impl Gmail {
         (200, json!({}))
     }
 
+    /// The messages that have every label asked for, by their ids alone.
+    fn list(&mut self, query: &str) -> Value {
+        let asked = |name| {
+            query
+                .split('&')
+                .filter_map(move |pair| pair.strip_prefix(name))
+        };
+        let labels = asked("labelIds=").collect::<Vec<_>>();
+        self.calls.push(format!("list {}", labels.join(" and ")));
+        assert_eq!(asked("fields=").next(), Some("messages/id,nextPageToken"));
+        let ids = self.mail.iter().rev().filter(|(_, mail)| {
+            let mut labels = labels.iter();
+            labels.all(|label| mail.labels.contains(*label))
+        });
+        let ids = ids.map(|(id, _)| json!({"id": id})).collect::<Vec<_>>();
+        let from = asked("pageToken=").next();
+        let from = from.map_or(0, |token| token.parse::<usize>().unwrap());
+        let end = ids.len().min(from + self.list_page.unwrap_or(500));
+        // An answer without messages leaves their list out.
+        let mut answer = json!({});
+        if from < end {
+            answer["messages"] = json!(ids[from..end]);
+        }
+        if end < ids.len() {
+            answer["nextPageToken"] = json!(end.to_string());
+        }
+        answer
+    }
+
     fn history_from(&self, query: &str) -> Value {
         let asked = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
         let start = asked("startHistoryId=").unwrap().parse::<usize>().unwrap();
@@ -293,6 +325,23 @@ impl Gmail {
         }
         answer
     }
+}
+
+/// The labels of [`Account`] as labels.list gives them, and `more` of Gmail's
+/// own.
+fn labels(more: &[&str]) -> Vec<GmailLabel> {
+    let own = ["INBOX", "SENT", "SPAM", "TRASH", "DRAFT"];
+    let own = own.iter().chain(more).map(|id| (*id, *id));
+    own.chain([("Label_1", "Work"), ("Label_2", "Home")])
+        .map(|(id, name)| GmailLabel {
+            id: id.into(),
+            name: name.into(),
+            kind: if id == name { "system" } else { "user" }.into(),
+            background_color: None,
+            text_color: None,
+            list_visibility: LabelListVisibility::Show,
+        })
+        .collect()
 }
 
 /// Gmail account 1, signed in to [`Gmail`] and caught up with it. Its folders
@@ -316,24 +365,7 @@ impl Account {
         }
         let (dir, ctx, mut config) = signed_in().await;
         config.settings.mail_history = MailHistory::All;
-        let listed = [
-            ("INBOX", "INBOX"),
-            ("SENT", "SENT"),
-            ("SPAM", "SPAM"),
-            ("TRASH", "TRASH"),
-            ("DRAFT", "DRAFT"),
-            ("Label_1", "Work"),
-            ("Label_2", "Home"),
-        ];
-        let listed = listed.map(|(id, name)| GmailLabel {
-            id: id.into(),
-            name: name.into(),
-            kind: if id == name { "system" } else { "user" }.into(),
-            background_color: None,
-            text_color: None,
-            list_visibility: LabelListVisibility::Show,
-        });
-        store_labels(&ctx, 1, listed.into()).await.unwrap();
+        store_labels(&ctx, 1, labels(&[])).await.unwrap();
         let (origin, _) = stand_in_answering({
             let gmail = gmail.clone();
             move |(method, target, body)| {
@@ -365,6 +397,21 @@ impl Account {
             })
             .await;
         account
+    }
+
+    /// A check brings Gmail's labels, those of its categories among them, which
+    /// the app didn't know when it stored the mail here.
+    pub(super) async fn knows_categories(&self) {
+        let categories = [
+            "CATEGORY_PERSONAL",
+            "CATEGORY_SOCIAL",
+            "CATEGORY_PROMOTIONS",
+            "CATEGORY_UPDATES",
+            "CATEGORY_FORUMS",
+        ];
+        store_labels(&self.ctx, 1, labels(&categories))
+            .await
+            .unwrap();
     }
 
     /// The messages `ids` come here as a full sync stores them.

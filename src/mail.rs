@@ -7668,6 +7668,7 @@ mod tests {
                 },
                 important: 3,
                 other: 1,
+                gmail_categories: None,
                 // The Inbox row counts its view, which leaves out snoozes.
                 folders: vec![(1, 9), (2, 3), (3, 2)],
                 labels: vec![(20, 2)],

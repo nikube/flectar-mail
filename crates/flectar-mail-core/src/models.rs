@@ -4062,6 +4062,10 @@ pub struct MailboxBadgeCounts {
     /// The inbox's split into Important and Other.
     pub important: i64,
     pub other: i64,
+    /// Unread in each of Gmail's categories, in the order of
+    /// [`GmailCategory::ALL`]. None while all the mail of the Inbox is in
+    /// Primary.
+    pub gmail_categories: Option<[i64; GmailCategory::ALL.len()]>,
     /// Unread per folder id, ascending.
     pub folders: Vec<(i64, i64)>,
     /// Unread per label id, ascending: manual labels count their members,
@@ -4069,6 +4073,63 @@ pub struct MailboxBadgeCounts {
     pub labels: Vec<(i64, i64)>,
     /// The built-in mailboxes that hold mail, read or not.
     pub non_empty: NonEmptyMailboxes,
+}
+
+/// A category Gmail puts mail of the Inbox in, which it shows as tabs (#2002).
+/// Gmail has them as labels of a message, thus a conversation can be in several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GmailCategory {
+    /// All mail of the Inbox that is in none of the others.
+    Primary,
+    Social,
+    Promotions,
+    Updates,
+    Forums,
+}
+
+impl GmailCategory {
+    pub const ALL: [Self; 5] = [
+        Self::Primary,
+        Self::Social,
+        Self::Promotions,
+        Self::Updates,
+        Self::Forums,
+    ];
+
+    /// The role of the folder that says which mail is in the category, but for
+    /// Primary, which is what the others leave.
+    pub const fn role(self) -> Option<&'static str> {
+        match self {
+            Self::Primary => None,
+            Self::Social => Some(roles::GMAIL_SOCIAL),
+            Self::Promotions => Some(roles::GMAIL_PROMOTIONS),
+            Self::Updates => Some(roles::GMAIL_UPDATES),
+            Self::Forums => Some(roles::GMAIL_FORUMS),
+        }
+    }
+
+    /// The category whose label on Gmail has this id, if it has a folder.
+    pub fn of_label(label: &str) -> Option<Self> {
+        match label {
+            "CATEGORY_SOCIAL" => Some(Self::Social),
+            "CATEGORY_PROMOTIONS" => Some(Self::Promotions),
+            "CATEGORY_UPDATES" => Some(Self::Updates),
+            "CATEGORY_FORUMS" => Some(Self::Forums),
+            _ => None,
+        }
+    }
+
+    /// What asks for the category's mail as the `split_id` of a list of the
+    /// Inbox, as -1 and -2 do for Important and Other.
+    pub const fn split_id(self) -> i64 {
+        -11 - self as i64
+    }
+
+    pub fn from_split_id(id: i64) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|category| category.split_id() == id)
+    }
 }
 
 /// Items listed in these mailboxes but unread only in Spam or Trash, and all
@@ -6120,6 +6181,12 @@ pub mod roles {
     pub const SNOOZED: &str = "snoozed";
     /// Where a JMAP server keeps a message it holds to send later.
     pub const SCHEDULED: &str = "scheduled";
+    /// Gmail's categories for the mail of the Inbox (#2002). These folders only
+    /// say which mail is in one: no list of folders has them.
+    pub const GMAIL_SOCIAL: &str = "gmail_social";
+    pub const GMAIL_PROMOTIONS: &str = "gmail_promotions";
+    pub const GMAIL_UPDATES: &str = "gmail_updates";
+    pub const GMAIL_FORUMS: &str = "gmail_forums";
 
     /// The names of the folder that is the archive of an account whose server
     /// marks none, the one to make first.

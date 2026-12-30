@@ -2867,8 +2867,11 @@ pub fn latest_in_thread(conn: &Connection, thread_id: i64) -> Result<Option<i64>
 
 /// Whether folder `f` decides what an AI agent may read of message `m`. Every
 /// folder does except Gmail's All Mail: every Gmail message is in it, Spam
-/// and Trash included, so it can neither show a message nor hide one.
-pub(crate) const DECIDES_FOR_AGENTS: &str = "NOT (COALESCE(f.role, '') = 'all'
+/// and Trash included, so it can neither show a message nor hide one. Neither
+/// can Gmail's categories, which nobody could show to agents.
+pub(crate) const DECIDES_FOR_AGENTS: &str = "COALESCE(f.role, '') NOT IN
+         ('gmail_social', 'gmail_promotions', 'gmail_updates', 'gmail_forums')
+     AND NOT (COALESCE(f.role, '') = 'all'
      AND EXISTS (SELECT 1 FROM accounts fa
                  WHERE fa.id = m.account_id AND fa.provider = 'gmail'))";
 
