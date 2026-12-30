@@ -27,8 +27,8 @@ impl Paths {
             )
         })?;
         Ok(Self::new(
-            data_root.join("flectar-mail"),
-            cache_root.join("flectar-mail"),
+            data_root.join("flectar-mail-dev"),
+            cache_root.join("flectar-mail-dev"),
         ))
     }
 
@@ -40,7 +40,7 @@ impl Paths {
         if cfg!(target_os = "macos") {
             dirs::home_dir().map(|home| home.join("Library/Logs/Flectar Mail"))
         } else if cfg!(target_os = "windows") {
-            dirs::data_local_dir().map(|data| data.join("flectar-mail").join("logs"))
+            dirs::data_local_dir().map(|data| data.join("flectar-mail-dev").join("logs"))
         } else {
             dirs::state_dir().map(|state| state.join("flectar-mail"))
         }
