@@ -729,6 +729,7 @@ const MEETING_HOSTS: &[&str] = &[
     "webex.com",
     "whereby.com",
     "meet.jit.si",
+    "kmeet.infomaniak.com",
     "meet.goto.com",
     "gotomeeting.com",
     "bluejeans.com",
@@ -3185,6 +3186,7 @@ mod tests {
             "https://facetime.apple.com/join#v=1&p=abc",
             "https://pat@acme.webex.com:443/meet/pat",
             "https://8x8.vc/acme/room",
+            "https://kmeet.infomaniak.com/acme-room",
         ] {
             assert!(is_meeting_link(link), "{link}");
         }
@@ -3192,6 +3194,7 @@ mod tests {
             "https://zoom.us",
             "https://zoom.us/",
             "https://zoom.us/?pwd=x",
+            "https://kmeet.infomaniak.com/",
             "https://meet.google.com#abc",
             "https://example.com/zoom.us/j/1",
             "https://notzoom.us/j/1",
